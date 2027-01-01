@@ -22,8 +22,8 @@ The signed release APK is `Anikoto-TV.apk` in the project root. Android TV 6.0 o
 - Opening an anime shows its artwork, air dates, and a synopsis preview when available. The episode screen uses the site's watch-page backdrop over the catalog artwork. Open Anime details to read the full synopsis and the site's metadata.
 - Choose an episode and a SUB or DUB server before playback. Jump to episode stays above the list and accepts an episode number. Episode ranges shows groups of 25 for longer series. From the list, press Left or Right to return to Jump to episode.
 - Episodes marked as filler by Anikoto appear in yellow with a Filler label.
-- Episodes, Play/Pause, and Server are centered in the player overlay. Speed and Subtitles sit at top right.
-- The bottom seek bar shows elapsed time on the left and total duration on the right. Focus it and use left/right to seek by ten seconds. Rewind and forward buttons sit beneath it.
+- Speed, Episodes, Server, and Subtitles sit at the top right.
+- The bottom seek bar shows elapsed time on the left and total duration on the right. Focus it and use left/right to seek by ten seconds. Rewind, Play/Pause, and forward sit beneath it. Play/Pause gets the white focus outline as soon as playback opens.
 - There is no Back button in the player overlay; use the remote's Back key to return to browsing.
 - Native Skip Intro/Skip Outro buttons appear just above the seek bar on the right when supplied by the host. From the seek bar press Up to focus the available skip button, then OK. The embedded skip buttons stay invisible.
 - Speed offers 0.5x, 0.75x, 1x, 1.25x, 1.5x, 1.75x, and 2x. The chosen speed is saved across app restarts and applied to subsequent videos.

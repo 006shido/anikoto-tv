@@ -400,7 +400,14 @@ public class MainActivity extends Activity {
             @Override public void onReceivedError(WebView v,WebResourceRequest r,WebResourceError e){if(r.isForMainFrame())progress.setText("Page unavailable. Press Back and try again.");}
         });
         web.setWebChromeClient(new WebChromeClient(){
-            @Override public void onShowCustomView(View view,CustomViewCallback callback){if(customView!=null){callback.onCustomViewHidden();return;}customView=view;customCallback=callback;player.addView(view,new FrameLayout.LayoutParams(-1,-1));(awaitingChoice?selectionScene:controls).bringToFront();}
+            @Override public void onShowCustomView(View view,CustomViewCallback callback){
+                if(customView!=null){callback.onCustomViewHidden();return;}
+                View focusedControl=controls.hasFocus()?controls.findFocus():null;
+                customView=view;customCallback=callback;
+                player.addView(view,new FrameLayout.LayoutParams(-1,-1));
+                (awaitingChoice?selectionScene:controls).bringToFront();
+                if(focusedControl!=null)focusedControl.requestFocus();
+            }
             @Override public void onHideCustomView(){closeCustom();}
         });
         controls=new FrameLayout(this);player.addView(controls,new FrameLayout.LayoutParams(-1,-1));
@@ -409,12 +416,9 @@ public class MainActivity extends Activity {
         controls.addView(top,new FrameLayout.LayoutParams(-1,dp(100),Gravity.TOP));
         progress=text("",22,WHITE);progress.setTypeface(null,1);progress.setSingleLine(true);progress.setEllipsize(android.text.TextUtils.TruncateAt.END);top.addView(progress,new LinearLayout.LayoutParams(0,-2,1));
         speedButton=compactButton("Speed "+speedLabel(),this::chooseSpeed);addCompact(top,speedButton,dp(102));
+        Button episodesButton=compactButton("Episodes",this::chooseEpisodes);addCompact(top,episodesButton,dp(96));
+        Button serverButton=compactButton("Server",()->{command("pause");showSelection();renderServerChoices();});addCompact(top,serverButton,dp(86));
         subtitleButton=compactButton("Subtitles",this::chooseSubtitles);addCompact(top,subtitleButton,dp(96));
-        LinearLayout center=new LinearLayout(this);center.setGravity(Gravity.CENTER);
-        controls.addView(center,new FrameLayout.LayoutParams(-2,dp(62),Gravity.CENTER));
-        Button episodesButton=compactButton("Episodes",this::chooseEpisodes);addCompact(center,episodesButton,dp(108));
-        playButton=compactButton("▶",()->command("toggle"));playButton.setTextSize(23);addCompact(center,playButton,dp(64));
-        Button serverButton=compactButton("Server",()->{command("pause");showSelection();renderServerChoices();});addCompact(center,serverButton,dp(108));
         LinearLayout bottom=new LinearLayout(this);bottom.setOrientation(1);bottom.setPadding(dp(32),dp(34),dp(32),dp(22));
         bottom.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,new int[]{0x000B0D12,0xF00B0D12}));
         controls.addView(bottom,new FrameLayout.LayoutParams(-1,dp(145),Gravity.BOTTOM));
@@ -431,18 +435,23 @@ public class MainActivity extends Activity {
         totalTime=text("0:00",16,WHITE);totalTime.setGravity(Gravity.CENTER);timeline.addView(totalTime,new LinearLayout.LayoutParams(dp(64),-1));
         LinearLayout transport=new LinearLayout(this);transport.setGravity(Gravity.CENTER);bottom.addView(transport,new LinearLayout.LayoutParams(-1,dp(48)));
         Button rewindButton=compactButton("−10",()->command("rewind"));rewindButton.setContentDescription("Rewind 10 seconds");addCompact(transport,rewindButton,dp(64));
+        playButton=compactButton("▶",()->command("toggle"));playButton.setTextSize(23);addCompact(transport,playButton,dp(64));
         Button forwardButton=compactButton("+10",()->command("forward"));forwardButton.setContentDescription("Forward 10 seconds");addCompact(transport,forwardButton,dp(64));
         // Explicit focus paths keep remote navigation between the three control rows predictable.
         for(View v:new View[]{rewindButton,playButton,forwardButton,seekBar,speedButton,episodesButton,serverButton,subtitleButton})v.setId(View.generateViewId());
-        for(View v:new View[]{rewindButton,forwardButton})v.setNextFocusUpId(seekBar.getId());
-        for(View v:new View[]{episodesButton,playButton,serverButton}){
-            v.setNextFocusUpId(speedButton.getId());v.setNextFocusDownId(seekBar.getId());
-        }
-        seekBar.setNextFocusDownId(rewindButton.getId());seekBar.setNextFocusUpId(playButton.getId());
+        for(View v:new View[]{rewindButton,playButton,forwardButton})v.setNextFocusUpId(seekBar.getId());
+        seekBar.setNextFocusDownId(playButton.getId());seekBar.setNextFocusUpId(speedButton.getId());
         seekBar.setOnKeyListener((v,key,event)->{
-            if(key==KeyEvent.KEYCODE_DPAD_UP||key==KeyEvent.KEYCODE_DPAD_DOWN){if(event.getAction()==KeyEvent.ACTION_DOWN){if(key==KeyEvent.KEYCODE_DPAD_UP){if(skipIntroButton.getVisibility()==View.VISIBLE)skipIntroButton.requestFocus();else if(skipOutroButton.getVisibility()==View.VISIBLE)skipOutroButton.requestFocus();else playButton.requestFocus();}else rewindButton.requestFocus();}return true;}return false;
+            if(key!=KeyEvent.KEYCODE_DPAD_UP&&key!=KeyEvent.KEYCODE_DPAD_DOWN)return false;
+            if(event.getAction()==KeyEvent.ACTION_DOWN){
+                if(key==KeyEvent.KEYCODE_DPAD_DOWN)playButton.requestFocus();
+                else if(skipIntroButton.getVisibility()==View.VISIBLE)skipIntroButton.requestFocus();
+                else if(skipOutroButton.getVisibility()==View.VISIBLE)skipOutroButton.requestFocus();
+                else speedButton.requestFocus();
+            }
+            return true;
         });
-        for(View v:new View[]{speedButton,subtitleButton})v.setNextFocusDownId(playButton.getId());
+        for(View v:new View[]{speedButton,episodesButton,serverButton,subtitleButton})v.setNextFocusDownId(seekBar.getId());
         LinearLayout skipRow=new LinearLayout(this);skipRow.setGravity(Gravity.RIGHT);
         FrameLayout.LayoutParams skipLayout=new FrameLayout.LayoutParams(-2,dp(40),Gravity.BOTTOM|Gravity.RIGHT);skipLayout.rightMargin=dp(36);skipLayout.bottomMargin=dp(120);controls.addView(skipRow,skipLayout);
         skipIntroButton=compactButton("Skip Intro",()->command("skip:intro"));addCompact(skipRow,skipIntroButton,dp(115));
@@ -450,8 +459,8 @@ public class MainActivity extends Activity {
         skipIntroButton.setId(View.generateViewId());skipOutroButton.setId(View.generateViewId());
         skipIntroButton.setVisibility(View.GONE);skipOutroButton.setVisibility(View.GONE);
         skipIntroButton.setNextFocusDownId(seekBar.getId());skipOutroButton.setNextFocusDownId(seekBar.getId());
-        skipIntroButton.setNextFocusUpId(playButton.getId());skipOutroButton.setNextFocusUpId(playButton.getId());
-        for(View v:new View[]{episodesButton,playButton,serverButton})v.setOnKeyListener((view,key,event)->{
+        skipIntroButton.setNextFocusUpId(speedButton.getId());skipOutroButton.setNextFocusUpId(speedButton.getId());
+        for(View v:new View[]{speedButton,episodesButton,serverButton,subtitleButton})v.setOnKeyListener((view,key,event)->{
             if(key==KeyEvent.KEYCODE_DPAD_DOWN&&(skipIntroButton.getVisibility()==View.VISIBLE||skipOutroButton.getVisibility()==View.VISIBLE)){
                 if(event.getAction()==KeyEvent.ACTION_DOWN)(skipIntroButton.getVisibility()==View.VISIBLE?skipIntroButton:skipOutroButton).requestFocus();return true;
             }return false;
@@ -596,8 +605,25 @@ public class MainActivity extends Activity {
         web.evaluateJavascript("window.__tvCommand && window.__tvCommand('"+action+"')",null);
         if((!videoAvailable||SystemClock.uptimeMillis()-lastVideo>6000) && !action.equals("play") && !action.equals("toggle") && !action.equals("pause"))Toast.makeText(this,"Video is not ready. Try another server in Sub / Dub.",Toast.LENGTH_LONG).show();
     }
-    private void showControls(){if(awaitingChoice){selectionScene.bringToFront();return;}controls.setVisibility(View.VISIBLE);controls.bringToFront();playButton.requestFocus();web.evaluateJavascript("window.__tvCommand&&window.__tvCommand('overlay:on')",null);scheduleHide();}
-    private void hideControls(){handler.removeCallbacks(hideDock);controls.setVisibility(View.GONE);web.evaluateJavascript("window.__tvCommand&&window.__tvCommand('overlay:off')",null);web.requestFocus();}
+    private void showControls(){
+        if(awaitingChoice){selectionScene.bringToFront();return;}
+        web.setFocusableInTouchMode(false);
+        web.setFocusable(false);
+        controls.setVisibility(View.VISIBLE);
+        controls.bringToFront();
+        if(!playButton.requestFocus())playButton.post(()->{
+            if(playingScreen&&!awaitingChoice&&controls.isShown()&&!controls.hasFocus())playButton.requestFocus();
+        });
+        web.evaluateJavascript("window.__tvCommand&&window.__tvCommand('overlay:on')",null);
+        scheduleHide();
+    }
+    private void hideControls(){
+        handler.removeCallbacks(hideDock);
+        controls.setVisibility(View.GONE);
+        web.evaluateJavascript("window.__tvCommand&&window.__tvCommand('overlay:off')",null);
+        web.setFocusableInTouchMode(true);
+        web.requestFocus();
+    }
     private void closeCustom(){if(customView!=null){player.removeView(customView);customView=null;if(customCallback!=null)customCallback.onCustomViewHidden();customCallback=null;}}
     private void closePlayer(){++watchGeneration;watchPageReady=false;command("pause");closeCustom();playingScreen=false;awaitingChoice=false;web.loadUrl("about:blank");player.setVisibility(View.GONE);home.setVisibility(View.VISIBLE);if(lastCard!=null)lastCard.requestFocus();}
     private void isolatePlayer(){

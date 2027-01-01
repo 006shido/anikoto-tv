@@ -28,8 +28,9 @@
   .top { position: absolute; top: 0; inset-inline: 0; padding: 4%;
     display: flex; align-items: center; justify-content: space-between; gap: 12px; }
   .top strong { min-width: 0; }
-  .center { position: absolute; top: 50%; left: 50%; transform: translate(-50%,-50%);
-    display: flex; gap: 8px; white-space: nowrap; }
+  .dock button:focus { outline: 3px solid #f5f5f7; outline-offset: -3px; }
+  .transport { display: flex; justify-content: center; gap: 8px; }
+  .transport button { min-width: 64px; }
   .bottom { position: absolute; inset: auto 4% 5%; text-align: center; }
   .timeline { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
   input[type=range] { flex: 1; min-width: 0; accent-color: #e93b46; }
@@ -75,13 +76,14 @@
     <div class="art" aria-hidden="true">Simulated playback</div>
     <div class="dock" id="dock">
       <div class="top"><strong id="title">Beyond the Lantern Sea</strong><div class="row">
-        <button id="speed">Speed 1×</button><button id="subtitles">Subtitles</button>
+        <button id="speed">Speed 1×</button><button id="episodes">Episodes</button>
+        <button id="server">Server</button><button id="subtitles">Subtitles</button>
       </div></div>
-      <div class="center"><button id="episodes">Episodes</button>
-        <button id="play" aria-label="Pause">Ⅱ</button><button id="server">Server</button></div>
       <div class="bottom">
         <div class="timeline"><span id="time">0:00</span><input id="seek" type="range" min="0" max="1440" step="10" value="0" aria-label="Seek"><span>24:00</span></div>
-        <div><button id="rewind" aria-label="Rewind 10 seconds">−10</button> <button id="forward" aria-label="Forward 10 seconds">+10</button></div>
+        <div class="transport"><button id="rewind" aria-label="Rewind 10 seconds">−10</button>
+          <button id="play" aria-label="Pause">Ⅱ</button>
+          <button id="forward" aria-label="Forward 10 seconds">+10</button></div>
       </div>
     </div>
   </section>
@@ -251,6 +253,17 @@
     if (!player.hidden) scheduleHide();
     const direction = directions[event.key];
     const current = document.activeElement;
+    if (!modal.open && !player.hidden && direction?.[1]) {
+      let target;
+      if (current === seek) target = direction[1] < 0 ? element('speed') : element('play');
+      else if (direction[1] < 0 && current.closest('.transport')) target = seek;
+      else if (direction[1] > 0 && current.closest('.top')) target = seek;
+      if (target) {
+        event.preventDefault();
+        target.focus();
+        return;
+      }
+    }
     if (!direction || (current.tagName === 'INPUT' && (current !== seek || direction[0]))) return;
     if (modal.open && direction[0] && current.closest('.items') && element('picker-tools').firstElementChild) {
       event.preventDefault();

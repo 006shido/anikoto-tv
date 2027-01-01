@@ -36,7 +36,9 @@ public class MainActivity extends Activity {
         protected int sizeOf(String key,Bitmap value){return value.getByteCount();}
     };
     private FrameLayout root,player;
+    private FrameLayout selectionScene;
     private LinearLayout home,rows,selectionPane,serverChoices;
+    private ImageView selectionPoster,selectionBackdrop;
     private FrameLayout controls;
     private SeekBar seekBar;
     private TextView elapsedTime,totalTime;
@@ -319,7 +321,7 @@ public class MainActivity extends Activity {
             @Override public void onReceivedError(WebView v,WebResourceRequest r,WebResourceError e){if(r.isForMainFrame())progress.setText("Page unavailable. Press Back and try again.");}
         });
         web.setWebChromeClient(new WebChromeClient(){
-            @Override public void onShowCustomView(View view,CustomViewCallback callback){if(customView!=null){callback.onCustomViewHidden();return;}customView=view;customCallback=callback;player.addView(view,new FrameLayout.LayoutParams(-1,-1));(awaitingChoice?selectionPane:controls).bringToFront();}
+            @Override public void onShowCustomView(View view,CustomViewCallback callback){if(customView!=null){callback.onCustomViewHidden();return;}customView=view;customCallback=callback;player.addView(view,new FrameLayout.LayoutParams(-1,-1));(awaitingChoice?selectionScene:controls).bringToFront();}
             @Override public void onHideCustomView(){closeCustom();}
         });
         controls=new FrameLayout(this);player.addView(controls,new FrameLayout.LayoutParams(-1,-1));
@@ -375,8 +377,20 @@ public class MainActivity extends Activity {
                 if(event.getAction()==KeyEvent.ACTION_DOWN)(skipIntroButton.getVisibility()==View.VISIBLE?skipIntroButton:skipOutroButton).requestFocus();return true;
             }return false;
         });
-        selectionPane=new LinearLayout(this);selectionPane.setOrientation(1);selectionPane.setPadding(dp(50),dp(40),dp(50),dp(24));selectionPane.setBackgroundColor(BG);
-        player.addView(selectionPane,new FrameLayout.LayoutParams(-1,-1));
+        selectionScene=new FrameLayout(this);selectionScene.setBackgroundColor(BG);
+        player.addView(selectionScene,new FrameLayout.LayoutParams(-1,-1));
+        selectionPoster=addSelectionArtwork();
+        selectionBackdrop=addSelectionArtwork();
+        View sideShade=new View(this);
+        sideShade.setBackground(new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
+                new int[]{0xFF0B0D12,0xEE0B0D12,0xA80B0D12,0x300B0D12}));
+        selectionScene.addView(sideShade,new FrameLayout.LayoutParams(-1,-1));
+        View edgeShade=new View(this);
+        edgeShade.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{0x600B0D12,0x000B0D12,0x000B0D12,0xE00B0D12}));
+        selectionScene.addView(edgeShade,new FrameLayout.LayoutParams(-1,-1));
+        selectionPane=new LinearLayout(this);selectionPane.setOrientation(1);selectionPane.setPadding(dp(50),dp(40),dp(50),dp(24));
+        selectionScene.addView(selectionPane,new FrameLayout.LayoutParams(-1,-1));
         selectionTitle=text("Choose how to watch",32,WHITE);selectionTitle.setTypeface(null,1);selectionPane.addView(selectionTitle);
         selectionHint=text("Select an episode, then choose a SUB or DUB server to start.",18,0xFFADB0BF);
         LinearLayout.LayoutParams hintLayout=new LinearLayout.LayoutParams(-1,-2);hintLayout.topMargin=dp(12);hintLayout.bottomMargin=dp(10);selectionPane.addView(selectionHint,hintLayout);
@@ -390,6 +404,18 @@ public class MainActivity extends Activity {
         selectionDetails.setMaxLines(4);selectionDetails.setEllipsize(android.text.TextUtils.TruncateAt.END);selectionContent.addView(selectionDetails);
         serverChoices=new LinearLayout(this);serverChoices.setOrientation(1);serverChoices.setPadding(0,dp(12),0,0);selectionContent.addView(serverChoices);
         if(!scripts)progress.setText("Update Android System WebView to enable TV playback controls.");
+    }
+    private ImageView addSelectionArtwork(){
+        ImageView artwork=new ImageView(this){
+            @Override public void setImageBitmap(Bitmap bitmap){
+                if(bitmap!=null)setScaleType(bitmap.getWidth()>=bitmap.getHeight()
+                        ?ScaleType.CENTER_CROP:ScaleType.FIT_END);
+                super.setImageBitmap(bitmap);
+            }
+        };
+        artwork.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        selectionScene.addView(artwork,new FrameLayout.LayoutParams(-1,-1));
+        return artwork;
     }
     private Button compactButton(String label,Runnable action){Button b=button(label,action);b.setTextSize(14);b.setMinWidth(0);b.setMinimumWidth(0);b.setPadding(dp(6),0,dp(6),0);return b;}
     private void addCompact(LinearLayout row,Button b,int width){LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(width,dp(40));p.setMargins(dp(5),0,dp(5),0);row.addView(b,p);}
@@ -417,6 +443,9 @@ public class MainActivity extends Activity {
         hideKeyboard();handler.removeCallbacks(liveSearch);
         currentTitle=anime.title;currentUrl=anime.url;episodes=new JSONArray();servers=new JSONArray();captionTracks=new JSONArray();videoAvailable=false;lastVideo=0;playingScreen=true;expectedEpisode="";
         ++watchGeneration;watchPageReady=false;detailsLoaded=false;
+        selectionPoster.setTag(null);selectionPoster.setImageDrawable(null);
+        selectionBackdrop.setTag(null);selectionBackdrop.setImageDrawable(null);
+        loadImage(anime.image,selectionPoster);
         animeSummary=anime.description;animeFields=new JSONObject();
         updateSelectionDetails();
         home.setVisibility(View.GONE);player.setVisibility(View.VISIBLE);progress.setText(currentTitle+" • Loading episode…");web.onResume();web.loadUrl(anime.url);showSelection();
@@ -441,7 +470,7 @@ public class MainActivity extends Activity {
     }
     private void showSelection(){
         handler.removeCallbacks(hideDock);
-        awaitingChoice=true;serverSignature="";controls.setVisibility(View.GONE);selectionPane.setVisibility(View.VISIBLE);selectionPane.bringToFront();
+        awaitingChoice=true;serverSignature="";controls.setVisibility(View.GONE);selectionScene.setVisibility(View.VISIBLE);selectionScene.bringToFront();
         selectionTitle.setText(currentTitle);selectionHint.setText("Select an episode, then choose a SUB or DUB server to start.");
         serverChoices.removeAllViews();serverChoices.addView(text("Loading available servers…",20,0xFFADB0BF));
         episodeButton.setText(episodes.length()>0?"Choose episode":"Loading episodes…");episodeButton.requestFocus();
@@ -465,7 +494,7 @@ public class MainActivity extends Activity {
         JSONObject choice=servers.optJSONObject(index);
         if(choice==null)return;
         int generation=++playbackGeneration;
-        awaitingChoice=false;selectionPane.setVisibility(View.GONE);videoAvailable=false;paused=true;
+        awaitingChoice=false;selectionScene.setVisibility(View.GONE);videoAvailable=false;paused=true;
         playButton.setText("▶");playButton.setContentDescription("Play");
         skipIntroButton.setVisibility(View.GONE);skipOutroButton.setVisibility(View.GONE);
         seekBar.setMax(1);seekBar.setProgress(0);elapsedTime.setText("0:00");totalTime.setText("0:00");
@@ -485,7 +514,7 @@ public class MainActivity extends Activity {
         web.evaluateJavascript("window.__tvCommand && window.__tvCommand('"+action+"')",null);
         if((!videoAvailable||SystemClock.uptimeMillis()-lastVideo>6000) && !action.equals("play") && !action.equals("toggle") && !action.equals("pause"))Toast.makeText(this,"Video is not ready. Try another server in Sub / Dub.",Toast.LENGTH_LONG).show();
     }
-    private void showControls(){if(awaitingChoice){selectionPane.bringToFront();return;}controls.setVisibility(View.VISIBLE);controls.bringToFront();playButton.requestFocus();web.evaluateJavascript("window.__tvCommand&&window.__tvCommand('overlay:on')",null);scheduleHide();}
+    private void showControls(){if(awaitingChoice){selectionScene.bringToFront();return;}controls.setVisibility(View.VISIBLE);controls.bringToFront();playButton.requestFocus();web.evaluateJavascript("window.__tvCommand&&window.__tvCommand('overlay:on')",null);scheduleHide();}
     private void hideControls(){handler.removeCallbacks(hideDock);controls.setVisibility(View.GONE);web.evaluateJavascript("window.__tvCommand&&window.__tvCommand('overlay:off')",null);web.requestFocus();}
     private void closeCustom(){if(customView!=null){player.removeView(customView);customView=null;if(customCallback!=null)customCallback.onCustomViewHidden();customCallback=null;}}
     private void closePlayer(){++watchGeneration;watchPageReady=false;command("pause");closeCustom();playingScreen=false;awaitingChoice=false;web.loadUrl("about:blank");player.setVisibility(View.GONE);home.setVisibility(View.VISIBLE);if(lastCard!=null)lastCard.requestFocus();}
@@ -505,6 +534,9 @@ public class MainActivity extends Activity {
                 String summary=details.optString("summary");
                 if(!summary.isEmpty())animeSummary=summary;
                 animeFields=details.getJSONObject("fields");
+                String backdrop=details.optString("backdrop");
+                if(!backdrop.equals(selectionPoster.getTag()))loadImage(backdrop,selectionBackdrop);
+                if(selectionPoster.getTag()==null)loadImage(details.optString("poster"),selectionPoster);
                 detailsLoaded=true;
                 updateSelectionDetails();
             }catch(JSONException ignored){}

@@ -18,7 +18,7 @@ The signed release APK is `Anikoto-TV.apk` in the project root. Android TV 6.0 o
 
 - Browse posters with arrows and open with OK.
 - Search opens an inline field above the library, not a dialog. Results below update 450 ms after typing pauses. New results preserve input focus; Down or the keyboard's Search action moves into the results. Home or Back leaves search.
-- Opening an anime shows its air dates and a synopsis preview when available. Open Anime details to read the full synopsis and the site's metadata.
+- Opening an anime shows its artwork, air dates, and a synopsis preview when available. The episode screen uses the site's watch-page backdrop over the catalog artwork. Open Anime details to read the full synopsis and the site's metadata.
 - Choose an episode and a SUB or DUB server before playback. For series with more than 25 episodes, choose a range or use Enter episode number to go directly to an episode.
 - Episodes, Play/Pause, and Server are centered in the player overlay. Speed and Subtitles sit at top right.
 - The bottom seek bar shows elapsed time on the left and total duration on the right. Focus it and use left/right to seek by ten seconds. Rewind and forward buttons sit beneath it.
@@ -39,7 +39,7 @@ For signed releases, use `scripts/build-release.ps1` with a private keystore and
 
 ## Verification and limitations
 
-The 0.13.0 changes were built and checked on desktop. Live playback and remote behavior for this update still need device verification. The following TV observations are from earlier versions.
+Current changes were built and checked on desktop. Live playback and remote behavior for this update still need device verification. The following TV observations are from earlier versions.
 
 Open `preview/Anikoto-TV-preview.html` in a desktop browser to try anime details, episode selection, and the pause overlay using the arrow keys and Enter. The preview runs with sample data and simulated playback.
 

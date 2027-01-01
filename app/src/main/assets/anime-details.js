@@ -35,5 +35,19 @@
   }
   var ordered = {};
   labels.forEach(function (label) { if (fields[label]) ordered[label] = fields[label]; });
-  return {summary: summary, fields: ordered};
+
+  var player = document.getElementById('player');
+  var background = player && /^url\(["']?(.*?)["']?\)$/.exec(player.style.backgroundImage);
+  var backdrop = '';
+  if (background) {
+    try { backdrop = new URL(background[1], document.baseURI).href; } catch (error) {}
+  }
+  var poster = document.querySelector('.binfo .poster img, img[itemprop=image]');
+  var preview = document.querySelector('meta[property="og:image"]');
+  return {
+    summary: summary,
+    fields: ordered,
+    backdrop: backdrop,
+    poster: poster ? poster.src : preview ? preview.content : ''
+  };
 })()

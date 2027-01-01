@@ -42,6 +42,9 @@
   .items { max-height: 42vh; overflow: auto; margin-block: 12px; display: grid; gap: 4px; }
   .items button { text-align: left; }
   .items button[aria-current] { color: #ff9198; }
+  .items button.filler, .row button.filler { color: #ffd45d; }
+  .picker-tools { display: flex; flex-wrap: wrap; gap: 8px; }
+  .picker-tools button { background: #313645; }
   .actions { display: flex; gap: 6px; justify-content: flex-end; margin-top: 13px; }
   .actions button { background: #313645; }
   .metadata { max-height: 48vh; overflow: auto; }
@@ -84,7 +87,7 @@
   </section>
 </main>
 <dialog id="modal" aria-labelledby="modal-title">
-  <h2 id="modal-title"></h2><div id="body"></div><div class="actions" id="actions"></div>
+  <h2 id="modal-title"></h2><div class="picker-tools" id="picker-tools"></div><div id="body"></div><div class="actions" id="actions"></div>
 </dialog>
 <script>
   const element = id => document.getElementById(id);
@@ -92,6 +95,7 @@
     ['selection', 'player', 'library', 'dock', 'modal', 'seek'].map(element);
   const total = 525;
   const rangeSize = 25;
+  const sampleFillers = new Set([7, 8, 17, 301, 310, 311, 315, 325]);
   let episode = 1;
   let paused = true;
   let seconds = 0;
@@ -112,6 +116,7 @@
     clearTimeout(timer);
     if (!modal.open) restoreFocus = document.activeElement;
     element('modal-title').textContent = title;
+    element('picker-tools').replaceChildren();
     element('body').replaceChildren();
     element('actions').replaceChildren(button('Cancel', () => modal.close()));
     if (!modal.open) modal.showModal();
@@ -126,22 +131,31 @@
     list.children[Math.max(selected, 0)]?.focus();
   }
   function chooseEpisode() {
-    const choices = [['Enter episode number', jump]];
+    const first = Math.floor((episode - 1) / rangeSize) * rangeSize + 1;
+    showRange(first, Math.min(first + rangeSize - 1, total));
+  }
+  function chooseRanges(currentFirst, currentEnd) {
+    const choices = [];
     for (let first = 1; first <= total; first += rangeSize) {
       const end = Math.min(first + rangeSize - 1, total);
       choices.push([`Episodes ${first}–${end}`, () => showRange(first, end)]);
     }
-    listDialog('Choose episode', choices, -1);
+    listDialog('Episode ranges', choices, Math.floor((currentFirst - 1) / rangeSize));
+    element('actions').replaceChildren(button('Back', () => showRange(currentFirst, currentEnd)));
   }
   function showRange(first, end) {
     const choices = [];
     for (let number = first; number <= end; number++) {
-      choices.push([`Episode ${number}`, () => select(number)]);
+      choices.push([`${sampleFillers.has(number) ? 'Filler · ' : ''}Episode ${number}`, () => select(number)]);
     }
     listDialog('Choose episode', choices, episode >= first && episode <= end ? episode - first : -1);
-    element('actions').prepend(button('Ranges', chooseEpisode));
+    const jumpButton = button('Jump to episode', () => jump(first, end));
+    element('picker-tools').append(jumpButton, button('Episode ranges', () => chooseRanges(first, end)));
+    const buttons = element('body').querySelectorAll('.items button');
+    buttons.forEach((row, index) => row.classList.toggle('filler', sampleFillers.has(first + index)));
+    jumpButton.focus();
   }
-  function jump() {
+  function jump(first, end) {
     beginDialog('Jump to episode');
     const form = document.createElement('form');
     const field = document.createElement('input');
@@ -154,12 +168,13 @@
     form.append(field);
     form.onsubmit = event => { event.preventDefault(); select(field.valueAsNumber); };
     element('body').append(form);
-    element('actions').prepend(button('Ranges', chooseEpisode), button('Select', () => form.requestSubmit()));
+    element('actions').replaceChildren(button('Back', () => showRange(first, end)), button('Select', () => form.requestSubmit()));
     field.focus();
   }
   function select(number) {
     episode = number;
-    element('choose').textContent = `Episode ${episode}`;
+    element('choose').textContent = `${sampleFillers.has(episode) ? 'Filler · ' : ''}Episode ${episode}`;
+    element('choose').classList.toggle('filler', sampleFillers.has(episode));
     element('hint').textContent = 'Choose a server below to start.';
     modal.close();
     display(selection, 'choose');
@@ -237,6 +252,11 @@
     const direction = directions[event.key];
     const current = document.activeElement;
     if (!direction || (current.tagName === 'INPUT' && (current !== seek || direction[0]))) return;
+    if (modal.open && direction[0] && current.closest('.items') && element('picker-tools').firstElementChild) {
+      event.preventDefault();
+      element('picker-tools').firstElementChild.focus();
+      return;
+    }
     if (current.classList.contains('metadata') && direction[1]) return;
     function center(node) {
       const bounds = node.getBoundingClientRect();

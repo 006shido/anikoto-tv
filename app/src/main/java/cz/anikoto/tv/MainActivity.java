@@ -49,13 +49,15 @@ public class MainActivity extends Activity {
     private Button skipIntroButton,skipOutroButton;
     private TextView selectionTitle,selectionHint,selectionDetails;
     private Button episodeButton;
-    private String animeSummary="", animeDetailsScript;
+    private String animeSummary="", animeDetailsScript, watchChoicesScript;
     private JSONObject animeFields=new JSONObject();
     private boolean watchPageReady, detailsLoaded;
     private int watchGeneration, playbackGeneration;
     private AlertDialog episodeDialog;
     private static final int EPISODES_PER_RANGE=25;
+    private static final int FILLER_YELLOW=0xFFFFD45D;
     private static final String EPISODE_SELECTOR="#w-episodes a[data-num],#w-episodes .episodes a";
+    private static final String SERVER_SELECTOR="#w-servers li[data-ep-id],#w-servers li[data-link-id]";
     private TextView heroTitle,message,progress;
     private WebView web;
     private View customView,lastCard;
@@ -275,6 +277,7 @@ public class MainActivity extends Activity {
     private String asset(String name){try(java.io.InputStream in=getAssets().open(name)){java.io.ByteArrayOutputStream out=new java.io.ByteArrayOutputStream();byte[] b=new byte[4096];int n;while((n=in.read(b))!=-1)out.write(b,0,n);return out.toString("UTF-8");}catch(Exception e){throw new IllegalStateException(e);}}
     private void createPlayer(){
         animeDetailsScript=asset("anime-details.js");
+        watchChoicesScript=asset("watch-choices.js");
         player=new FrameLayout(this);player.setBackgroundColor(Color.BLACK);root.addView(player,new FrameLayout.LayoutParams(-1,-1));player.setVisibility(View.GONE);
         web=new WebView(this);player.addView(web,new FrameLayout.LayoutParams(-1,-1));
         WebView.setWebContentsDebuggingEnabled((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE)!=0);
@@ -473,7 +476,9 @@ public class MainActivity extends Activity {
         awaitingChoice=true;serverSignature="";controls.setVisibility(View.GONE);selectionScene.setVisibility(View.VISIBLE);selectionScene.bringToFront();
         selectionTitle.setText(currentTitle);selectionHint.setText("Select an episode, then choose a SUB or DUB server to start.");
         serverChoices.removeAllViews();serverChoices.addView(text("Loading available servers…",20,0xFFADB0BF));
-        episodeButton.setText(episodes.length()>0?"Choose episode":"Loading episodes…");episodeButton.requestFocus();
+        if(episodes.length()>0)updateEpisodeButton(episodes.optJSONObject(activeEpisode(episodes)));
+        else{episodeButton.setText("Loading episodes…");episodeButton.setTextColor(WHITE);}
+        episodeButton.requestFocus();
     }
     private void renderServerChoices(){
         if(!awaitingChoice)return;
@@ -499,7 +504,8 @@ public class MainActivity extends Activity {
         skipIntroButton.setVisibility(View.GONE);skipOutroButton.setVisibility(View.GONE);
         seekBar.setMax(1);seekBar.setProgress(0);elapsedTime.setText("0:00");totalTime.setText("0:00");
         progress.setText(currentTitle+" • "+choice.optString("group")+" • "+choice.optString("label")+" • Starting…");
-        web.evaluateJavascript("(function(){var e=document.querySelectorAll('#w-servers li[data-ep-id],#w-servers li[data-link-id]')["+index+"];if(e)e.click();})()",null);
+        web.evaluateJavascript("(function(){var e=document.querySelectorAll('"+SERVER_SELECTOR+"')["
+                +choice.optInt("index",index)+"];if(e)e.click();})()",null);
         showControls();
         handler.postDelayed(()->{if(playingScreen&&!awaitingChoice&&generation==playbackGeneration)command("play");},700);
     }
@@ -541,16 +547,13 @@ public class MainActivity extends Activity {
                 updateSelectionDetails();
             }catch(JSONException ignored){}
         });
-        String js="(function(){function list(selector){return Array.from(document.querySelectorAll(selector)).map(function(e,i){var t=e.querySelector('.d-title');return {index:i,id:e.getAttribute('data-id')||e.getAttribute('data-ep-id')||'',label:e.getAttribute('data-num')?'Episode '+e.getAttribute('data-num')+(t&&!/^Episode /.test(t.textContent)?' • '+t.textContent.trim():''):e.textContent.trim().replace(/\\s+/g,' ').slice(0,90),active:e.classList.contains('active'),group:e.closest('.type[data-type]')?e.closest('.type[data-type]').getAttribute('data-type').toUpperCase():'OTHER'};});}return JSON.stringify({episodes:list('#w-episodes a[data-num],#w-episodes .episodes a'),servers:list('#w-servers li[data-ep-id],#w-servers li[data-link-id]')});})()";
-        web.evaluateJavascript(js,result->{try{
+        web.evaluateJavascript(watchChoicesScript,result->{try{
             if(generation!=watchGeneration||result==null||result.length()>1024*1024)return;
-            String json=(String)new JSONTokener(result).nextValue();JSONObject data=new JSONObject(json);episodes=data.getJSONArray("episodes");JSONArray available=data.getJSONArray("servers");
+            JSONObject data=new JSONObject(result);episodes=data.getJSONArray("episodes");JSONArray available=data.getJSONArray("servers");
             if(episodes.length()>2000||available.length()>32){episodes=new JSONArray();return;}
             if(expectedEpisode.isEmpty()||available.length()==0||expectedEpisode.equals(available.optJSONObject(0).optString("id")))servers=available;
-            if(episodes.length()>0){
-                int active=activeEpisode(episodes);
-                episodeButton.setText(active<0?"Choose episode":episodes.optJSONObject(active).optString("label"));
-            }
+            int active=activeEpisode(episodes);
+            if(episodes.length()>0)updateEpisodeButton(episodes.optJSONObject(active));
             renderServerChoices();
         }catch(Exception ignored){}});
     }
@@ -559,10 +562,19 @@ public class MainActivity extends Activity {
         return -1;
     }
     private String episodeNumber(JSONObject episode){
+        String number=episode.optString("number");
+        if(!number.isEmpty())return number;
         String label=episode.optString("label");
         if(!label.startsWith("Episode "))return "";
         int end=label.indexOf(" • ");
         return label.substring(8,end<0?label.length():end);
+    }
+    private String episodeLabel(JSONObject episode){
+        return (episode.optBoolean("filler")?"Filler  ·  ":"")+episode.optString("label");
+    }
+    private void updateEpisodeButton(JSONObject episode){
+        episodeButton.setText(episode==null?"Choose episode":episodeLabel(episode));
+        episodeButton.setTextColor(episode!=null&&episode.optBoolean("filler")?FILLER_YELLOW:WHITE);
     }
     private void chooseEpisodes(){
         JSONArray list=episodes;
@@ -571,43 +583,91 @@ public class MainActivity extends Activity {
             return;
         }
         int active=activeEpisode(list);
-        if(list.length()<=EPISODES_PER_RANGE){
-            showEpisodeRange(list,0,active);
-            return;
-        }
+        showEpisodeRange(list,Math.max(0,active)/EPISODES_PER_RANGE*EPISODES_PER_RANGE,active);
+    }
 
+    private void chooseEpisodeRange(JSONArray list,int currentFirst,int active){
         int rangeCount=(list.length()+EPISODES_PER_RANGE-1)/EPISODES_PER_RANGE;
-        String[] choices=new String[rangeCount+1];
-        choices[0]="Enter episode number";
+        String[] choices=new String[rangeCount];
         for(int i=0;i<rangeCount;i++){
             int first=i*EPISODES_PER_RANGE;
             int last=Math.min(list.length(),first+EPISODES_PER_RANGE)-1;
             String from=episodeNumber(list.optJSONObject(first)),to=episodeNumber(list.optJSONObject(last));
-            choices[i+1]=from.isEmpty()||to.isEmpty()
+            choices[i]=from.isEmpty()||to.isEmpty()
                     ?"List entries "+(first+1)+"–"+(last+1)
                     :first==last?"Episode "+from:"Episodes "+from+"–"+to;
         }
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Choose episode")
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Episode ranges")
                 .setItems(choices,(d,index)->{
-                    if(index==0)showEpisodeNumber(list);
-                    else showEpisodeRange(list,(index-1)*EPISODES_PER_RANGE,active);
-                }).setNegativeButton("Cancel",null).create();
+                    showEpisodeRange(list,index*EPISODES_PER_RANGE,active);
+                }).setNegativeButton("Back",(d,w)->showEpisodeRange(list,currentFirst,active)).create();
+        dialog.setOnCancelListener(d->showEpisodeRange(list,currentFirst,active));
         showEpisodeDialog(dialog);
-        dialog.getListView().setSelection(0);
+        dialog.getListView().setSelection(currentFirst/EPISODES_PER_RANGE);
     }
     private void showEpisodeRange(JSONArray list,int first,int active){
-        String[] labels=new String[Math.min(EPISODES_PER_RANGE,list.length()-first)];
-        for(int i=0;i<labels.length;i++)labels[i]=list.optJSONObject(first+i).optString("label");
-        int checked=active>=first&&active<first+labels.length?active-first:-1;
-        AlertDialog.Builder builder=new AlertDialog.Builder(this).setTitle("Choose episode")
-                .setSingleChoiceItems(labels,checked,(d,index)->{
-                    d.dismiss();
-                    selectEpisode(list.optJSONObject(first+index),first+index);
-                }).setNegativeButton("Cancel",null);
-        if(list.length()>EPISODES_PER_RANGE)builder.setNeutralButton("Ranges",(d,w)->chooseEpisodes());
-        showEpisodeDialog(builder.create());
+        LinearLayout content=new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(dp(18),dp(6),dp(18),0);
+        LinearLayout tools=new LinearLayout(this);
+        content.addView(tools);
+        ListView rows=new ListView(this);
+        rows.setId(View.generateViewId());
+        rows.setChoiceMode(ListView.CHOICE_MODE_SINGLE);
+        int last=Math.min(first+EPISODES_PER_RANGE,list.length());
+        int height=Math.max(dp(112),getResources().getDisplayMetrics().heightPixels-dp(230));
+        content.addView(rows,new LinearLayout.LayoutParams(-1,Math.min(height,dp((last-first)*50))));
+
+        ArrayList<JSONObject> page=new ArrayList<>();
+        for(int index=first;index<last;index++)page.add(list.optJSONObject(index));
+        rows.setAdapter(new ArrayAdapter<JSONObject>(this,android.R.layout.simple_list_item_single_choice,page){
+            @Override public View getView(int position,View convertView,android.view.ViewGroup parent){
+                CheckedTextView row=(CheckedTextView)super.getView(position,convertView,parent);
+                JSONObject episode=getItem(position);
+                row.setText(episodeLabel(episode));
+                row.setTextColor(episode.optBoolean("filler")?FILLER_YELLOW:WHITE);
+                row.setSingleLine(true);
+                row.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                return row;
+            }
+        });
+        int checked=active>=first&&active<last?active-first:-1;
+        if(checked>=0)rows.setItemChecked(checked,true);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Choose episode")
+                .setView(content).setNegativeButton("Cancel",null).create();
+        Button jump=button("Jump to episode",()->{
+            dialog.dismiss();
+            showEpisodeNumber(list,first,active);
+        });
+        jump.setId(View.generateViewId());
+        jump.setNextFocusDownId(rows.getId());
+        tools.addView(jump,new LinearLayout.LayoutParams(dp(174),dp(46)));
+        if(list.length()>EPISODES_PER_RANGE){
+            Button ranges=button("Episode ranges",()->{
+                dialog.dismiss();
+                chooseEpisodeRange(list,first,active);
+            });
+            ranges.setNextFocusDownId(rows.getId());
+            LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(dp(166),dp(46));
+            params.leftMargin=dp(8);
+            tools.addView(ranges,params);
+        }
+        rows.setNextFocusUpId(jump.getId());
+        rows.setOnKeyListener((v,key,event)->{
+            if(key!=KeyEvent.KEYCODE_DPAD_LEFT&&key!=KeyEvent.KEYCODE_DPAD_RIGHT)return false;
+            if(event.getAction()==KeyEvent.ACTION_DOWN)jump.requestFocus();
+            return true;
+        });
+        rows.setOnItemClickListener((parent,row,index,id)->{
+            dialog.dismiss();
+            selectEpisode(page.get(index),first+index);
+        });
+        showEpisodeDialog(dialog);
+        rows.setSelection(Math.max(0,checked));
+        if(list.length()>EPISODES_PER_RANGE)jump.requestFocus();
+        else rows.requestFocus();
     }
-    private void showEpisodeNumber(JSONArray list){
+    private void showEpisodeNumber(JSONArray list,int first,int active){
         EditText number=new EditText(this);
         number.setSingleLine(true);
         number.setHint("Episode number");
@@ -618,8 +678,8 @@ public class MainActivity extends Activity {
         params.setMargins(dp(24),0,dp(24),0);
         input.addView(number,params);
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Jump to episode").setView(input)
-                .setPositiveButton("Select",null).setNegativeButton("Cancel",null)
-                .setNeutralButton("Ranges",(d,w)->chooseEpisodes()).create();
+                .setPositiveButton("Select",null).setNegativeButton("Back",(d,w)->showEpisodeRange(list,first,active)).create();
+        dialog.setOnCancelListener(d->showEpisodeRange(list,first,active));
         dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE
                 |WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         showEpisodeDialog(dialog);
@@ -641,8 +701,15 @@ public class MainActivity extends Activity {
         };
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->submit.run());
         number.setOnEditorActionListener((v,action,event)->{
-            if(action!=android.view.inputmethod.EditorInfo.IME_ACTION_GO)return false;
-            submit.run();return true;
+            if(action==android.view.inputmethod.EditorInfo.IME_ACTION_GO&&event==null){
+                submit.run();
+                return true;
+            }
+            if(event!=null&&(event.getKeyCode()==KeyEvent.KEYCODE_ENTER||event.getKeyCode()==KeyEvent.KEYCODE_NUMPAD_ENTER)){
+                if(event.getAction()==KeyEvent.ACTION_UP)submit.run();
+                return true;
+            }
+            return false;
         });
         number.requestFocus();
     }
@@ -660,11 +727,17 @@ public class MainActivity extends Activity {
         if(!episode.optBoolean("active"))servers=new JSONArray();
         videoAvailable=false;
         showSelection();
-        episodeButton.setText(episode.optString("label"));
+        updateEpisodeButton(episode);
         String id=JSONObject.quote(expectedEpisode);
+        String slug=JSONObject.quote(episode.optString("slug"));
+        String number=JSONObject.quote(episode.optString("number"));
         web.evaluateJavascript("(function(){var items=Array.from(document.querySelectorAll('"+EPISODE_SELECTOR+"'));"
-                +"var id="+id+";var item=id?items.find(function(e){return (e.getAttribute('data-id')||e.getAttribute('data-ep-id'))===id;}):items["+index+"];"
-                +"if(item&&!item.classList.contains('active'))item.click();})()",null);
+                +"var slug="+slug+",id="+id+",number="+number+";"
+                +"var item=items.find(function(e){if(slug)return e.getAttribute('data-slug')===slug;"
+                +"if(id)return (e.getAttribute('data-id')||e.getAttribute('data-ep-id'))===id;"
+                +"return number&&e.getAttribute('data-num')===number;});"
+                +"if(!slug&&!id&&!number)item=items["+index+"];"
+                +"if(item&&!item.classList.contains('active')){window.__tvPreviousServerRows=Array.from(document.querySelectorAll('"+SERVER_SELECTOR+"'));item.click();}})()",null);
         renderServerChoices();
     }
     @Override public boolean dispatchKeyEvent(KeyEvent event){

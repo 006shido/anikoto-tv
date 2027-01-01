@@ -4,3 +4,8 @@ local.properties
 **/build/
 *.iml
 .build-tools/
+*.jks
+*.keystore
+*.p12
+*.idsig
+keystore.properties

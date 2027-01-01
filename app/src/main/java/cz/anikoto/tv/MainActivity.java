@@ -45,8 +45,15 @@ public class MainActivity extends Activity {
     private int selectedCaption=0;
     private Button subtitleButton;
     private Button skipIntroButton,skipOutroButton;
-    private TextView selectionTitle,selectionHint;
+    private TextView selectionTitle,selectionHint,selectionDetails;
     private Button episodeButton;
+    private String animeSummary="", animeDetailsScript;
+    private JSONObject animeFields=new JSONObject();
+    private boolean watchPageReady, detailsLoaded;
+    private int watchGeneration, playbackGeneration;
+    private AlertDialog episodeDialog;
+    private static final int EPISODES_PER_RANGE=25;
+    private static final String EPISODE_SELECTOR="#w-episodes a[data-num],#w-episodes .episodes a";
     private TextView heroTitle,message,progress;
     private WebView web;
     private View customView,lastCard;
@@ -54,7 +61,7 @@ public class MainActivity extends Activity {
     private Button playButton;
     private Button speedButton;
     private float playbackSpeed=1f;
-    private boolean speedDialogOpen=false;
+    private boolean speedDialogOpen=false,paused=true;
     private boolean playingScreen=false,videoAvailable=false,homeLoading=false;
     private long lastVideo=0;
     private int loadGeneration=0;
@@ -63,8 +70,15 @@ public class MainActivity extends Activity {
     private String serverSignature="",expectedEpisode="";
     private JSONArray episodes=new JSONArray(),servers=new JSONArray();
     private final Runnable inspect=new Runnable(){public void run(){if(web!=null&&playingScreen)inspectPlayer();handler.postDelayed(this,1500);}};
-    private final Runnable hideDock=()->{if(playingScreen&&!awaitingChoice&&videoAvailable&&!speedDialogOpen)hideControls();};
-    private void scheduleHide(){handler.removeCallbacks(hideDock);if(playingScreen&&!awaitingChoice&&controls.getVisibility()==View.VISIBLE)handler.postDelayed(hideDock,5000);}
+    private boolean canHideControls(){
+        return playingScreen&&!awaitingChoice&&videoAvailable&&!paused
+                &&!speedDialogOpen&&episodeDialog==null&&controls.getVisibility()==View.VISIBLE;
+    }
+    private final Runnable hideDock=()->{if(canHideControls())hideControls();};
+    private void scheduleHide(){
+        handler.removeCallbacks(hideDock);
+        if(canHideControls())handler.postDelayed(hideDock,5000);
+    }
 
     @Override public void onCreate(Bundle saved){
         super.onCreate(saved);
@@ -243,11 +257,11 @@ public class MainActivity extends Activity {
         }catch(Exception e){runOnUiThread(()->{if(generation==scheduleGeneration&&target.isAttachedToWindow()){target.removeAllViews();target.addView(text("Schedule unavailable. Open Schedule to retry.",18,0xFFADB0BF));}});}});
     }
     private void loadImage(String url,ImageView target){
+        if(!SecurityPolicy.image(url))return;
         target.setTag(url);
         Bitmap cached=images.get(url);if(cached!=null){target.setImageBitmap(cached);return;}
         network.execute(()->{try{
-            java.net.HttpURLConnection conn=(java.net.HttpURLConnection)new java.net.URL(url).openConnection();conn.setConnectTimeout(12000);conn.setReadTimeout(12000);
-            try(java.io.InputStream in=conn.getInputStream()){BitmapFactory.Options opt=new BitmapFactory.Options();opt.inSampleSize=2;Bitmap image=BitmapFactory.decodeStream(in,null,opt);if(image!=null){images.put(url,image);runOnUiThread(()->{if(!isDestroyed()&&url.equals(target.getTag()))target.setImageBitmap(image);});}}finally{conn.disconnect();}
+            Bitmap image=ImageFetcher.fetch(url);if(image!=null){images.put(url,image);runOnUiThread(()->{if(!isDestroyed()&&url.equals(target.getTag()))target.setImageBitmap(image);});}
         }catch(Exception ignored){}});
     }
     private void search(){
@@ -258,40 +272,54 @@ public class MainActivity extends Activity {
     private void leaveSearch(){handler.removeCallbacks(liveSearch);searchMode=false;hideKeyboard();searchInput.setVisibility(View.GONE);heroTitle.setVisibility(View.GONE);searchInput.setText("");}
     private String asset(String name){try(java.io.InputStream in=getAssets().open(name)){java.io.ByteArrayOutputStream out=new java.io.ByteArrayOutputStream();byte[] b=new byte[4096];int n;while((n=in.read(b))!=-1)out.write(b,0,n);return out.toString("UTF-8");}catch(Exception e){throw new IllegalStateException(e);}}
     private void createPlayer(){
+        animeDetailsScript=asset("anime-details.js");
         player=new FrameLayout(this);player.setBackgroundColor(Color.BLACK);root.addView(player,new FrameLayout.LayoutParams(-1,-1));player.setVisibility(View.GONE);
         web=new WebView(this);player.addView(web,new FrameLayout.LayoutParams(-1,-1));
-        if((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE)!=0)WebView.setWebContentsDebuggingEnabled(true);
+        WebView.setWebContentsDebuggingEnabled((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE)!=0);
         WebSettings s=web.getSettings();s.setJavaScriptEnabled(true);s.setDomStorageEnabled(true);s.setMediaPlaybackRequiresUserGesture(false);s.setAllowFileAccess(false);s.setAllowContentAccess(false);s.setSupportMultipleWindows(true);
-        CookieManager.getInstance().setAcceptThirdPartyCookies(web,true);
+        s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        if(android.os.Build.VERSION.SDK_INT>=26)s.setSafeBrowsingEnabled(true);
+        CookieManager.getInstance().setAcceptThirdPartyCookies(web,false);
         boolean scripts=WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)&&WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER);
         if(scripts){
-            WebViewCompat.addWebMessageListener(web,"tvPlayback",Collections.singleton("*"),(view,msg,origin,main,reply)->{
-                if(!playingScreen)return;
-                try{JSONObject data=new JSONObject(msg.getData());boolean firstVideo=!videoAvailable;lastVideo=SystemClock.uptimeMillis();videoAvailable=true;
+            WebViewCompat.addWebMessageListener(web,"tvPlayback",SecurityPolicy.origins(SecurityPolicy.PLAYER_HOSTS),(view,msg,origin,main,reply)->{
+                if(!playingScreen||awaitingChoice||main||!SecurityPolicy.player(origin.toString()))return;
+                try{PlaybackStatus data=PlaybackStatus.parse(msg.getData());boolean firstVideo=!videoAvailable;lastVideo=SystemClock.uptimeMillis();videoAvailable=true;
                     progress.setText(currentTitle);
-                    double time=data.optDouble("time"),duration=data.optDouble("duration");
+                    double time=data.time,duration=data.duration;
                     if(SystemClock.uptimeMillis()-lastSeek>1500){seekBar.setMax(Math.max(1,(int)(duration*1000)));seekBar.setKeyProgressIncrement(10000);seekBar.setProgress((int)(time*1000));elapsedTime.setText(clock(time));}
                     totalTime.setText(clock(duration));
-                    JSONObject captions=data.optJSONObject("captions");if(captions!=null){captionTracks=captions.optJSONArray("list");selectedCaption=captions.optInt("selected",0);}
-                    JSONObject skips=data.optJSONObject("skips");
-                    boolean intro=skips!=null&&skips.optBoolean("intro"),outro=skips!=null&&skips.optBoolean("outro");
+                    captionTracks=data.tracks;selectedCaption=data.selected;
+                    boolean intro=data.intro,outro=data.outro;
                     if(skipIntroButton.hasFocus()&&!intro||skipOutroButton.hasFocus()&&!outro)playButton.requestFocus();
                     skipIntroButton.setVisibility(intro?View.VISIBLE:View.GONE);skipOutroButton.setVisibility(outro?View.VISIBLE:View.GONE);
-                    playButton.setText(data.optBoolean("paused")?"▶":"Ⅱ");
-                    playButton.setContentDescription(data.optBoolean("paused")?"Play":"Pause");
-                    if(firstVideo)scheduleHide();
+                    playButton.setText(data.paused?"▶":"Ⅱ");
+                    playButton.setContentDescription(data.paused?"Play":"Pause");
+                    boolean pauseChanged=paused!=data.paused;
+                    paused=data.paused;
+                    if(paused&&controls.getVisibility()!=View.VISIBLE)showControls();
+                    else if(firstVideo||pauseChanged)scheduleHide();
                 }catch(Exception ignored){}
             });
-            WebViewCompat.addDocumentStartJavaScript(web,asset("playback.js").replace("__TOKEN__",UUID.randomUUID().toString()).replace("__SPEED__",Float.toString(playbackSpeed)),Collections.singleton("*"));
+            WebViewCompat.addDocumentStartJavaScript(web,asset("playback.js").replace("__TOKEN__",UUID.randomUUID().toString()).replace("__SPEED__",Float.toString(playbackSpeed)).replace("__ORIGINS__",new JSONArray(SecurityPolicy.scriptOrigins()).toString()),SecurityPolicy.scriptOrigins());
         }
         web.setWebViewClient(new WebViewClient(){
-            @Override public boolean shouldOverrideUrlLoading(WebView v,WebResourceRequest r){if(!r.isForMainFrame())return false;return !"https".equals(r.getUrl().getScheme())||!"anikoto.cz".equals(r.getUrl().getHost());}
-            @Override public void onPageCommitVisible(WebView v,String url){isolatePlayer();}
+            @Override public boolean shouldOverrideUrlLoading(WebView v,WebResourceRequest r){String url=r.getUrl().toString();return r.isForMainFrame()?!SecurityPolicy.catalog(url):!(SecurityPolicy.catalog(url)||SecurityPolicy.player(url));}
+            @Override public WebResourceResponse shouldInterceptRequest(WebView v,WebResourceRequest r){
+                if("http".equalsIgnoreCase(r.getUrl().getScheme())||(r.isForMainFrame()&&!SecurityPolicy.catalog(r.getUrl().toString())))return new WebResourceResponse("text/plain","UTF-8",403,"Blocked",Collections.emptyMap(),new java.io.ByteArrayInputStream(new byte[0]));
+                return null;
+            }
+            @Override public void onReceivedSslError(WebView v,SslErrorHandler handler,android.net.http.SslError error){handler.cancel();}
+            @Override public void onPageCommitVisible(WebView v,String url){
+                watchPageReady=playingScreen&&SecurityPolicy.catalog(url);
+                isolatePlayer();
+                if(watchPageReady)inspectPlayer();
+            }
             @Override public void onPageFinished(WebView v,String url){isolatePlayer();}
             @Override public void onReceivedError(WebView v,WebResourceRequest r,WebResourceError e){if(r.isForMainFrame())progress.setText("Page unavailable. Press Back and try again.");}
         });
         web.setWebChromeClient(new WebChromeClient(){
-            @Override public void onShowCustomView(View view,CustomViewCallback callback){if(customView!=null){callback.onCustomViewHidden();return;}customView=view;customCallback=callback;player.addView(view,new FrameLayout.LayoutParams(-1,-1));controls.bringToFront();}
+            @Override public void onShowCustomView(View view,CustomViewCallback callback){if(customView!=null){callback.onCustomViewHidden();return;}customView=view;customCallback=callback;player.addView(view,new FrameLayout.LayoutParams(-1,-1));(awaitingChoice?selectionPane:controls).bringToFront();}
             @Override public void onHideCustomView(){closeCustom();}
         });
         controls=new FrameLayout(this);player.addView(controls,new FrameLayout.LayoutParams(-1,-1));
@@ -300,9 +328,12 @@ public class MainActivity extends Activity {
         controls.addView(top,new FrameLayout.LayoutParams(-1,dp(100),Gravity.TOP));
         progress=text("",22,WHITE);progress.setTypeface(null,1);progress.setSingleLine(true);progress.setEllipsize(android.text.TextUtils.TruncateAt.END);top.addView(progress,new LinearLayout.LayoutParams(0,-2,1));
         speedButton=compactButton("Speed "+speedLabel(),this::chooseSpeed);addCompact(top,speedButton,dp(102));
-        Button episodesButton=compactButton("Episodes",()->chooseFrom(false));addCompact(top,episodesButton,dp(96));
-        Button serverButton=compactButton("Server",()->chooseFrom(true));addCompact(top,serverButton,dp(86));
         subtitleButton=compactButton("Subtitles",this::chooseSubtitles);addCompact(top,subtitleButton,dp(96));
+        LinearLayout center=new LinearLayout(this);center.setGravity(Gravity.CENTER);
+        controls.addView(center,new FrameLayout.LayoutParams(-2,dp(62),Gravity.CENTER));
+        Button episodesButton=compactButton("Episodes",this::chooseEpisodes);addCompact(center,episodesButton,dp(108));
+        playButton=compactButton("▶",()->command("toggle"));playButton.setTextSize(23);addCompact(center,playButton,dp(64));
+        Button serverButton=compactButton("Server",()->{command("pause");showSelection();renderServerChoices();});addCompact(center,serverButton,dp(108));
         LinearLayout bottom=new LinearLayout(this);bottom.setOrientation(1);bottom.setPadding(dp(32),dp(34),dp(32),dp(22));
         bottom.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,new int[]{0x000B0D12,0xF00B0D12}));
         controls.addView(bottom,new FrameLayout.LayoutParams(-1,dp(145),Gravity.BOTTOM));
@@ -319,16 +350,18 @@ public class MainActivity extends Activity {
         totalTime=text("0:00",16,WHITE);totalTime.setGravity(Gravity.CENTER);timeline.addView(totalTime,new LinearLayout.LayoutParams(dp(64),-1));
         LinearLayout transport=new LinearLayout(this);transport.setGravity(Gravity.CENTER);bottom.addView(transport,new LinearLayout.LayoutParams(-1,dp(48)));
         Button rewindButton=compactButton("−10",()->command("rewind"));rewindButton.setContentDescription("Rewind 10 seconds");addCompact(transport,rewindButton,dp(64));
-        playButton=compactButton("▶",()->command("toggle"));playButton.setTextSize(23);addCompact(transport,playButton,dp(64));
         Button forwardButton=compactButton("+10",()->command("forward"));forwardButton.setContentDescription("Forward 10 seconds");addCompact(transport,forwardButton,dp(64));
         // Explicit focus paths keep remote navigation between the three control rows predictable.
         for(View v:new View[]{rewindButton,playButton,forwardButton,seekBar,speedButton,episodesButton,serverButton,subtitleButton})v.setId(View.generateViewId());
-        for(View v:new View[]{rewindButton,playButton,forwardButton})v.setNextFocusUpId(seekBar.getId());
-        seekBar.setNextFocusDownId(playButton.getId());seekBar.setNextFocusUpId(speedButton.getId());
+        for(View v:new View[]{rewindButton,forwardButton})v.setNextFocusUpId(seekBar.getId());
+        for(View v:new View[]{episodesButton,playButton,serverButton}){
+            v.setNextFocusUpId(speedButton.getId());v.setNextFocusDownId(seekBar.getId());
+        }
+        seekBar.setNextFocusDownId(rewindButton.getId());seekBar.setNextFocusUpId(playButton.getId());
         seekBar.setOnKeyListener((v,key,event)->{
-            if(key==KeyEvent.KEYCODE_DPAD_UP||key==KeyEvent.KEYCODE_DPAD_DOWN){if(event.getAction()==KeyEvent.ACTION_DOWN){if(key==KeyEvent.KEYCODE_DPAD_UP){if(skipIntroButton.getVisibility()==View.VISIBLE)skipIntroButton.requestFocus();else if(skipOutroButton.getVisibility()==View.VISIBLE)skipOutroButton.requestFocus();else speedButton.requestFocus();}else playButton.requestFocus();}return true;}return false;
+            if(key==KeyEvent.KEYCODE_DPAD_UP||key==KeyEvent.KEYCODE_DPAD_DOWN){if(event.getAction()==KeyEvent.ACTION_DOWN){if(key==KeyEvent.KEYCODE_DPAD_UP){if(skipIntroButton.getVisibility()==View.VISIBLE)skipIntroButton.requestFocus();else if(skipOutroButton.getVisibility()==View.VISIBLE)skipOutroButton.requestFocus();else playButton.requestFocus();}else rewindButton.requestFocus();}return true;}return false;
         });
-        for(View v:new View[]{speedButton,episodesButton,serverButton,subtitleButton})v.setNextFocusDownId(seekBar.getId());
+        for(View v:new View[]{speedButton,subtitleButton})v.setNextFocusDownId(playButton.getId());
         LinearLayout skipRow=new LinearLayout(this);skipRow.setGravity(Gravity.RIGHT);
         FrameLayout.LayoutParams skipLayout=new FrameLayout.LayoutParams(-2,dp(40),Gravity.BOTTOM|Gravity.RIGHT);skipLayout.rightMargin=dp(36);skipLayout.bottomMargin=dp(120);controls.addView(skipRow,skipLayout);
         skipIntroButton=compactButton("Skip Intro",()->command("skip:intro"));addCompact(skipRow,skipIntroButton,dp(115));
@@ -336,8 +369,8 @@ public class MainActivity extends Activity {
         skipIntroButton.setId(View.generateViewId());skipOutroButton.setId(View.generateViewId());
         skipIntroButton.setVisibility(View.GONE);skipOutroButton.setVisibility(View.GONE);
         skipIntroButton.setNextFocusDownId(seekBar.getId());skipOutroButton.setNextFocusDownId(seekBar.getId());
-        skipIntroButton.setNextFocusUpId(speedButton.getId());skipOutroButton.setNextFocusUpId(speedButton.getId());
-        for(View v:new View[]{speedButton,episodesButton,serverButton,subtitleButton})v.setOnKeyListener((view,key,event)->{
+        skipIntroButton.setNextFocusUpId(playButton.getId());skipOutroButton.setNextFocusUpId(playButton.getId());
+        for(View v:new View[]{episodesButton,playButton,serverButton})v.setOnKeyListener((view,key,event)->{
             if(key==KeyEvent.KEYCODE_DPAD_DOWN&&(skipIntroButton.getVisibility()==View.VISIBLE||skipOutroButton.getVisibility()==View.VISIBLE)){
                 if(event.getAction()==KeyEvent.ACTION_DOWN)(skipIntroButton.getVisibility()==View.VISIBLE?skipIntroButton:skipOutroButton).requestFocus();return true;
             }return false;
@@ -346,12 +379,16 @@ public class MainActivity extends Activity {
         player.addView(selectionPane,new FrameLayout.LayoutParams(-1,-1));
         selectionTitle=text("Choose how to watch",32,WHITE);selectionTitle.setTypeface(null,1);selectionPane.addView(selectionTitle);
         selectionHint=text("Select an episode, then choose a SUB or DUB server to start.",18,0xFFADB0BF);
-        LinearLayout.LayoutParams hintLayout=new LinearLayout.LayoutParams(-1,dp(60));hintLayout.topMargin=dp(15);selectionPane.addView(selectionHint,hintLayout);
+        LinearLayout.LayoutParams hintLayout=new LinearLayout.LayoutParams(-1,-2);hintLayout.topMargin=dp(12);hintLayout.bottomMargin=dp(10);selectionPane.addView(selectionHint,hintLayout);
         LinearLayout selectionNav=new LinearLayout(this);selectionPane.addView(selectionNav);
-        episodeButton=button("Loading episodes…",()->chooseFrom(false));selectionNav.addView(episodeButton,new LinearLayout.LayoutParams(dp(270),dp(50)));
+        episodeButton=button("Loading episodes…",this::chooseEpisodes);episodeButton.setSingleLine(true);episodeButton.setEllipsize(android.text.TextUtils.TruncateAt.END);selectionNav.addView(episodeButton,new LinearLayout.LayoutParams(dp(270),dp(50)));
+        addButton(selectionNav,"Anime details",this::showAnimeDetails);
         addButton(selectionNav,"Back to browse",this::closePlayer);
         ScrollView choicesScroll=new ScrollView(this);selectionPane.addView(choicesScroll,new LinearLayout.LayoutParams(-1,0,1));
-        serverChoices=new LinearLayout(this);serverChoices.setOrientation(1);serverChoices.setPadding(0,dp(25),0,0);choicesScroll.addView(serverChoices);
+        LinearLayout selectionContent=new LinearLayout(this);selectionContent.setOrientation(1);choicesScroll.addView(selectionContent);
+        selectionDetails=text("",17,0xFFADB0BF);selectionDetails.setPadding(0,dp(14),0,0);
+        selectionDetails.setMaxLines(4);selectionDetails.setEllipsize(android.text.TextUtils.TruncateAt.END);selectionContent.addView(selectionDetails);
+        serverChoices=new LinearLayout(this);serverChoices.setOrientation(1);serverChoices.setPadding(0,dp(12),0,0);selectionContent.addView(serverChoices);
         if(!scripts)progress.setText("Update Android System WebView to enable TV playback controls.");
     }
     private Button compactButton(String label,Runnable action){Button b=button(label,action);b.setTextSize(14);b.setMinWidth(0);b.setMinimumWidth(0);b.setPadding(dp(6),0,dp(6),0);return b;}
@@ -376,9 +413,31 @@ public class MainActivity extends Activity {
         dialog.setOnDismissListener(d->{speedDialogOpen=false;speedButton.requestFocus();scheduleHide();});dialog.show();
     }
     private void openAnime(Anime anime){
+        if(!SecurityPolicy.catalog(anime.url)){Toast.makeText(this,"This catalog link is not allowed",Toast.LENGTH_SHORT).show();return;}
         hideKeyboard();handler.removeCallbacks(liveSearch);
         currentTitle=anime.title;currentUrl=anime.url;episodes=new JSONArray();servers=new JSONArray();captionTracks=new JSONArray();videoAvailable=false;lastVideo=0;playingScreen=true;expectedEpisode="";
+        ++watchGeneration;watchPageReady=false;detailsLoaded=false;
+        animeSummary=anime.description;animeFields=new JSONObject();
+        updateSelectionDetails();
         home.setVisibility(View.GONE);player.setVisibility(View.VISIBLE);progress.setText(currentTitle+" • Loading episode…");web.onResume();web.loadUrl(anime.url);showSelection();
+    }
+    private void updateSelectionDetails(){
+        String aired=animeFields.optString("Aired",animeFields.optString("Premiered"));
+        String summary=animeSummary;
+        if(!aired.isEmpty())summary="Aired: "+aired+(summary.isEmpty()?"":"\n"+summary);
+        selectionDetails.setText(summary);
+        selectionDetails.setVisibility(summary.isEmpty()?View.GONE:View.VISIBLE);
+    }
+    private void showAnimeDetails(){
+        StringBuilder content=new StringBuilder(animeSummary);
+        for(Iterator<String> it=animeFields.keys();it.hasNext();){
+            String field=it.next();
+            if(content.length()>0)content.append("\n\n");
+            content.append(field).append(": ").append(animeFields.optString(field));
+        }
+        if(content.length()==0)content.append(detailsLoaded?"No details are listed for this title.":"Anime details are still loading.");
+        new AlertDialog.Builder(this).setTitle(currentTitle).setMessage(content)
+                .setPositiveButton("Close",null).show();
     }
     private void showSelection(){
         handler.removeCallbacks(hideDock);
@@ -401,16 +460,19 @@ public class MainActivity extends Activity {
             if(any){TextView label=text(type.equals("SUB")?"SUBTITLED":type.equals("DUB")?"DUBBED AUDIO":"SERVERS",18,0xFFADB0BF);label.setPadding(0,dp(15),0,dp(8));serverChoices.addView(label);serverChoices.addView(line);}
         }
         selectionHint.setText("Choose a server below to start. If one fails, try another.");
-        if(episodeButton.hasFocus()){
-            for(int i=0;i<serverChoices.getChildCount();i++)if(serverChoices.getChildAt(i) instanceof LinearLayout){((LinearLayout)serverChoices.getChildAt(i)).getChildAt(0).requestFocus();break;}
-        }
     }
     private void startServer(int index){
-        awaitingChoice=false;selectionPane.setVisibility(View.GONE);videoAvailable=false;
-        JSONObject choice=servers.optJSONObject(index);progress.setText(currentTitle+" • "+choice.optString("group")+" • "+choice.optString("label")+" • Starting…");
+        JSONObject choice=servers.optJSONObject(index);
+        if(choice==null)return;
+        int generation=++playbackGeneration;
+        awaitingChoice=false;selectionPane.setVisibility(View.GONE);videoAvailable=false;paused=true;
+        playButton.setText("▶");playButton.setContentDescription("Play");
+        skipIntroButton.setVisibility(View.GONE);skipOutroButton.setVisibility(View.GONE);
+        seekBar.setMax(1);seekBar.setProgress(0);elapsedTime.setText("0:00");totalTime.setText("0:00");
+        progress.setText(currentTitle+" • "+choice.optString("group")+" • "+choice.optString("label")+" • Starting…");
         web.evaluateJavascript("(function(){var e=document.querySelectorAll('#w-servers li[data-ep-id],#w-servers li[data-link-id]')["+index+"];if(e)e.click();})()",null);
         showControls();
-        handler.postDelayed(()->{if(playingScreen&&!awaitingChoice)command("play");},700);
+        handler.postDelayed(()->{if(playingScreen&&!awaitingChoice&&generation==playbackGeneration)command("play");},700);
     }
     private void command(String action){
         if ((action.equals("toggle") || action.equals("play")) && (!videoAvailable || SystemClock.uptimeMillis()-lastVideo>6000)) {
@@ -426,33 +488,152 @@ public class MainActivity extends Activity {
     private void showControls(){if(awaitingChoice){selectionPane.bringToFront();return;}controls.setVisibility(View.VISIBLE);controls.bringToFront();playButton.requestFocus();web.evaluateJavascript("window.__tvCommand&&window.__tvCommand('overlay:on')",null);scheduleHide();}
     private void hideControls(){handler.removeCallbacks(hideDock);controls.setVisibility(View.GONE);web.evaluateJavascript("window.__tvCommand&&window.__tvCommand('overlay:off')",null);web.requestFocus();}
     private void closeCustom(){if(customView!=null){player.removeView(customView);customView=null;if(customCallback!=null)customCallback.onCustomViewHidden();customCallback=null;}}
-    private void closePlayer(){command("pause");closeCustom();playingScreen=false;awaitingChoice=false;web.loadUrl("about:blank");player.setVisibility(View.GONE);home.setVisibility(View.VISIBLE);if(lastCard!=null)lastCard.requestFocus();}
+    private void closePlayer(){++watchGeneration;watchPageReady=false;command("pause");closeCustom();playingScreen=false;awaitingChoice=false;web.loadUrl("about:blank");player.setVisibility(View.GONE);home.setVisibility(View.VISIBLE);if(lastCard!=null)lastCard.requestFocus();}
     private void isolatePlayer(){
         web.evaluateJavascript("(function(){if(!document.getElementById('tv-player-style')){var s=document.createElement('style');s.id='tv-player-style';s.textContent='html,body{margin:0!important;overflow:hidden!important;background:black!important} body *{visibility:hidden!important} #player,#player *{visibility:visible!important} #player{position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;z-index:999999!important} #player iframe{position:absolute!important;inset:0!important;width:100%!important;height:100%!important;border:0!important}';document.head.appendChild(s);}})()",null);
     }
     private void inspectPlayer(){
+        if(!watchPageReady)return;
+        int generation=watchGeneration;
         isolatePlayer();
         web.evaluateJavascript("window.__tvCommand&&window.__tvCommand('speed:"+playbackSpeed+"')",null);
         web.evaluateJavascript("window.__tvCommand&&window.__tvCommand('overlay:"+(controls.getVisibility()==View.VISIBLE&&!awaitingChoice?"on":"off")+"')",null);
+        if(!detailsLoaded)web.evaluateJavascript(animeDetailsScript,result->{
+            if(generation!=watchGeneration||detailsLoaded||result==null||result.length()>65536||"null".equals(result))return;
+            try{
+                JSONObject details=new JSONObject(result);
+                String summary=details.optString("summary");
+                if(!summary.isEmpty())animeSummary=summary;
+                animeFields=details.getJSONObject("fields");
+                detailsLoaded=true;
+                updateSelectionDetails();
+            }catch(JSONException ignored){}
+        });
         String js="(function(){function list(selector){return Array.from(document.querySelectorAll(selector)).map(function(e,i){var t=e.querySelector('.d-title');return {index:i,id:e.getAttribute('data-id')||e.getAttribute('data-ep-id')||'',label:e.getAttribute('data-num')?'Episode '+e.getAttribute('data-num')+(t&&!/^Episode /.test(t.textContent)?' • '+t.textContent.trim():''):e.textContent.trim().replace(/\\s+/g,' ').slice(0,90),active:e.classList.contains('active'),group:e.closest('.type[data-type]')?e.closest('.type[data-type]').getAttribute('data-type').toUpperCase():'OTHER'};});}return JSON.stringify({episodes:list('#w-episodes a[data-num],#w-episodes .episodes a'),servers:list('#w-servers li[data-ep-id],#w-servers li[data-link-id]')});})()";
         web.evaluateJavascript(js,result->{try{
+            if(generation!=watchGeneration||result==null||result.length()>1024*1024)return;
             String json=(String)new JSONTokener(result).nextValue();JSONObject data=new JSONObject(json);episodes=data.getJSONArray("episodes");JSONArray available=data.getJSONArray("servers");
+            if(episodes.length()>2000||available.length()>32){episodes=new JSONArray();return;}
             if(expectedEpisode.isEmpty()||available.length()==0||expectedEpisode.equals(available.optJSONObject(0).optString("id")))servers=available;
-            for(int i=0;i<episodes.length();i++)if(episodes.optJSONObject(i).optBoolean("active"))episodeButton.setText(episodes.optJSONObject(i).optString("label"));
+            if(episodes.length()>0){
+                int active=activeEpisode(episodes);
+                episodeButton.setText(active<0?"Choose episode":episodes.optJSONObject(active).optString("label"));
+            }
             renderServerChoices();
         }catch(Exception ignored){}});
     }
-    private void chooseFrom(boolean server){
-        if(server){command("pause");showSelection();renderServerChoices();return;}
-        JSONArray list=server?servers:episodes;
-        if(list.length()==0){Toast.makeText(this,"Still loading "+(server?"servers":"episodes")+". Try again in a moment.",Toast.LENGTH_LONG).show();return;}
-        String[] labels=new String[list.length()];int active=0;
-        for(int i=0;i<list.length();i++){JSONObject item=list.optJSONObject(i);labels[i]=item.optString("label");if(item.optBoolean("active"))active=i;}
-        new AlertDialog.Builder(this).setTitle(server?"Audio and server":"Choose episode").setSingleChoiceItems(labels,active,(dialog,index)->{
-            String selector=server?"#w-servers li[data-ep-id],#w-servers li[data-link-id]":"#w-episodes a[data-num],#w-episodes .episodes a";
-            web.evaluateJavascript("(function(){var e=document.querySelectorAll('"+selector+"')["+index+"];if(e)e.click();})()",null);
-            expectedEpisode=list.optJSONObject(index).optString("id");servers=new JSONArray();videoAvailable=false;progress.setText(currentTitle+" • Loading "+labels[index]);dialog.dismiss();showSelection();
-        }).setNegativeButton("Cancel",null).show();
+    private int activeEpisode(JSONArray list){
+        for(int i=0;i<list.length();i++)if(list.optJSONObject(i).optBoolean("active"))return i;
+        return -1;
+    }
+    private String episodeNumber(JSONObject episode){
+        String label=episode.optString("label");
+        if(!label.startsWith("Episode "))return "";
+        int end=label.indexOf(" • ");
+        return label.substring(8,end<0?label.length():end);
+    }
+    private void chooseEpisodes(){
+        JSONArray list=episodes;
+        if(list.length()==0){
+            Toast.makeText(this,"Episodes are still loading.",Toast.LENGTH_SHORT).show();
+            return;
+        }
+        int active=activeEpisode(list);
+        if(list.length()<=EPISODES_PER_RANGE){
+            showEpisodeRange(list,0,active);
+            return;
+        }
+
+        int rangeCount=(list.length()+EPISODES_PER_RANGE-1)/EPISODES_PER_RANGE;
+        String[] choices=new String[rangeCount+1];
+        choices[0]="Enter episode number";
+        for(int i=0;i<rangeCount;i++){
+            int first=i*EPISODES_PER_RANGE;
+            int last=Math.min(list.length(),first+EPISODES_PER_RANGE)-1;
+            String from=episodeNumber(list.optJSONObject(first)),to=episodeNumber(list.optJSONObject(last));
+            choices[i+1]=from.isEmpty()||to.isEmpty()
+                    ?"List entries "+(first+1)+"–"+(last+1)
+                    :first==last?"Episode "+from:"Episodes "+from+"–"+to;
+        }
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Choose episode")
+                .setItems(choices,(d,index)->{
+                    if(index==0)showEpisodeNumber(list);
+                    else showEpisodeRange(list,(index-1)*EPISODES_PER_RANGE,active);
+                }).setNegativeButton("Cancel",null).create();
+        showEpisodeDialog(dialog);
+        dialog.getListView().setSelection(0);
+    }
+    private void showEpisodeRange(JSONArray list,int first,int active){
+        String[] labels=new String[Math.min(EPISODES_PER_RANGE,list.length()-first)];
+        for(int i=0;i<labels.length;i++)labels[i]=list.optJSONObject(first+i).optString("label");
+        int checked=active>=first&&active<first+labels.length?active-first:-1;
+        AlertDialog.Builder builder=new AlertDialog.Builder(this).setTitle("Choose episode")
+                .setSingleChoiceItems(labels,checked,(d,index)->{
+                    d.dismiss();
+                    selectEpisode(list.optJSONObject(first+index),first+index);
+                }).setNegativeButton("Cancel",null);
+        if(list.length()>EPISODES_PER_RANGE)builder.setNeutralButton("Ranges",(d,w)->chooseEpisodes());
+        showEpisodeDialog(builder.create());
+    }
+    private void showEpisodeNumber(JSONArray list){
+        EditText number=new EditText(this);
+        number.setSingleLine(true);
+        number.setHint("Episode number");
+        number.setInputType(android.text.InputType.TYPE_CLASS_NUMBER|android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        number.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_GO);
+        FrameLayout input=new FrameLayout(this);
+        FrameLayout.LayoutParams params=new FrameLayout.LayoutParams(-1,-2);
+        params.setMargins(dp(24),0,dp(24),0);
+        input.addView(number,params);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Jump to episode").setView(input)
+                .setPositiveButton("Select",null).setNegativeButton("Cancel",null)
+                .setNeutralButton("Ranges",(d,w)->chooseEpisodes()).create();
+        dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE
+                |WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        showEpisodeDialog(dialog);
+        Runnable submit=()->{
+            String requested=number.getText().toString().trim().replace(',','.');
+            if(requested.length()<=16&&requested.matches("[0-9]+(\\.[0-9]+)?")){
+                java.math.BigDecimal target=new java.math.BigDecimal(requested);
+                for(int i=0;i<list.length();i++){
+                    JSONObject candidate=list.optJSONObject(i);
+                    String value=episodeNumber(candidate);
+                    if(value.matches("[0-9]+(\\.[0-9]+)?")&&target.compareTo(new java.math.BigDecimal(value))==0){
+                        dialog.dismiss();
+                        selectEpisode(candidate,i);
+                        return;
+                    }
+                }
+            }
+            number.setError("Enter an episode number available for this title.");
+        };
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->submit.run());
+        number.setOnEditorActionListener((v,action,event)->{
+            if(action!=android.view.inputmethod.EditorInfo.IME_ACTION_GO)return false;
+            submit.run();return true;
+        });
+        number.requestFocus();
+    }
+    private void showEpisodeDialog(AlertDialog dialog){
+        episodeDialog=dialog;
+        handler.removeCallbacks(hideDock);
+        dialog.setOnDismissListener(d->{
+            if(episodeDialog==dialog){episodeDialog=null;scheduleHide();}
+        });
+        dialog.show();
+    }
+    private void selectEpisode(JSONObject episode,int index){
+        if(!awaitingChoice)command("pause");
+        expectedEpisode=episode.optString("id");
+        if(!episode.optBoolean("active"))servers=new JSONArray();
+        videoAvailable=false;
+        showSelection();
+        episodeButton.setText(episode.optString("label"));
+        String id=JSONObject.quote(expectedEpisode);
+        web.evaluateJavascript("(function(){var items=Array.from(document.querySelectorAll('"+EPISODE_SELECTOR+"'));"
+                +"var id="+id+";var item=id?items.find(function(e){return (e.getAttribute('data-id')||e.getAttribute('data-ep-id'))===id;}):items["+index+"];"
+                +"if(item&&!item.classList.contains('active'))item.click();})()",null);
+        renderServerChoices();
     }
     @Override public boolean dispatchKeyEvent(KeyEvent event){
         if(!playingScreen)return super.dispatchKeyEvent(event);

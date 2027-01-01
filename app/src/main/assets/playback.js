@@ -1,4 +1,6 @@
 (function(){
+  var allowedOrigins=__ORIGINS__;
+  if(allowedOrigins.indexOf(location.origin)<0)return;
   if(window.__tvCommand)return;
   var token='__TOKEN__';
   var playbackRate=__SPEED__;
@@ -22,6 +24,14 @@
     return {list:['Off'].concat(tracks.map(function(t,i){return t.label||t.language||'Track '+(i+1);})),selected:tracks.findIndex(function(t){return t.mode==='showing';})+1};
   }
   function command(action){
+    if(typeof action!=='string'||action.length>64)return;
+    var simple=['play','pause','toggle','forward','rewind','skip:intro','skip:outro','overlay:on','overlay:off'];
+    if(simple.indexOf(action)<0){
+      var match=/^(speed|seek|captions):([0-9]+(?:\.[0-9]+)?)$/.exec(action);
+      if(!match)return;
+      var value=Number(match[2]);
+      if(!isFinite(value)||(match[1]==='speed'&&(value<0.5||value>2))||(match[1]==='seek'&&value>604800)||(match[1]==='captions'&&(value>31||value%1!==0)))return;
+    }
     if(action==='skip:intro'||action==='skip:outro'){
       var skip=document.querySelector('[id^="skip-'+action.slice(5)+'"]');if(skip)skip.click();
     }
@@ -50,10 +60,10 @@
         }
       } catch(e){}
     });
-    document.querySelectorAll('iframe').forEach(function(f){f.contentWindow.postMessage({tvToken:token,action:action},'*');});
+    document.querySelectorAll('iframe').forEach(function(f){try{var src=f.getAttribute('src');if(!src)return;var url=new URL(src,document.baseURI),origin=url.origin;if(!url.username&&!url.password&&allowedOrigins.indexOf(origin)>=0)f.contentWindow.postMessage({tvToken:token,action:action},origin);}catch(e){}});
   }
   window.__tvCommand=command;
-  addEventListener('message',function(e){if(e.source===parent&&e.data&&e.data.tvToken===token)command(e.data.action);});
+  addEventListener('message',function(e){if(e.source===parent&&allowedOrigins.indexOf(e.origin)>=0&&e.data&&e.data.tvToken===token)command(e.data.action);});
   setInterval(function(){
     skin();
     document.querySelectorAll('video').forEach(function(v){if(v.playbackRate!==playbackRate)v.playbackRate=playbackRate;});

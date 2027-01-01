@@ -1,0 +1,260 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Anikoto TV · Interactive preview</title>
+<style>
+  :root { color-scheme: dark; font: 16px system-ui, sans-serif; background: #151822; color: #f5f5f7; }
+  * { box-sizing: border-box; }
+  body { margin: 0 auto; max-width: 1100px; padding: clamp(12px, 4vw, 46px); }
+  h1 { font-size: 1.4rem; margin: 0 0 .4rem; }
+  h2 { font-size: clamp(20px, 3.1vw, 34px); margin: 0 0 .55rem; }
+  p { color: #adb0bf; line-height: 1.5; }
+  header p { margin: .35rem 0 1.2rem; }
+  .screen { position: relative; aspect-ratio: 16 / 9; min-height: 335px; overflow: auto;
+    border: 1px solid #383d4d; border-radius: 12px; background: #0b0d12; }
+  .selection { padding: clamp(16px, 4.5vw, 45px); }
+  .selection p { margin: .6rem 0; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; }
+  button, input { color: inherit; background: #20232d; border: 2px solid transparent;
+    padding: 9px 13px; border-radius: 8px; font: inherit; }
+  button { cursor: pointer; }
+  button:focus-visible, input:focus-visible, input[type=range]:focus-visible {
+    outline: 2px solid #f5f5f7; outline-offset: -2px;
+  }
+  .label { display: block; font-size: .82rem; color: #adb0bf; margin: .9rem 0 .35rem; }
+  .player { position: absolute; inset: 0; background: #050609; }
+  .dock { position: absolute; inset: 0; }
+  .top { position: absolute; top: 0; inset-inline: 0; padding: 4%;
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .top strong { min-width: 0; }
+  .center { position: absolute; top: 50%; left: 50%; transform: translate(-50%,-50%);
+    display: flex; gap: 8px; white-space: nowrap; }
+  .bottom { position: absolute; inset: auto 4% 5%; text-align: center; }
+  .timeline { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+  input[type=range] { flex: 1; min-width: 0; accent-color: #e93b46; }
+  .art { position: absolute; inset: 0; display: grid; place-items: center;
+    padding-bottom: 124px; color: #999eae; font-size: .85rem; pointer-events: none; }
+  dialog { border: 1px solid #5b6070; border-radius: 12px; background: #20232d; color: inherit;
+    width: min(94vw, 480px); padding: 22px; }
+  dialog::backdrop { background: #000a; }
+  dialog h2 { font-size: 1.22rem; }
+  .items { max-height: 42vh; overflow: auto; margin-block: 12px; display: grid; gap: 4px; }
+  .items button { text-align: left; }
+  .items button[aria-current] { color: #ff9198; }
+  .actions { display: flex; gap: 6px; justify-content: flex-end; margin-top: 13px; }
+  .actions button { background: #313645; }
+  .metadata { max-height: 48vh; overflow: auto; }
+  dt { font-weight: bold; } dd { margin: .25rem 0 .7rem; color: #adb0bf; }
+  [hidden] { display: none !important; }
+</style>
+<header>
+  <h1>Anikoto TV interactive preview</h1>
+  <p>Try the updated screens with the arrow keys and Enter. Press Esc to go back. The preview uses a sample series and simulated playback.</p>
+</header>
+<main class="screen" aria-label="TV screen">
+  <section class="selection" id="selection">
+    <h2>Beyond the Lantern Sea</h2>
+    <p id="hint">Select an episode, then choose a SUB or DUB server to start.</p>
+    <div class="row">
+      <button id="choose" autofocus>Episode 1</button><button id="details">Anime details</button><button id="browse">Back to browse</button>
+    </div>
+    <p>Aired: Apr 5, 2014 to Sep 21, 2024<br>
+      A trainee navigator follows a chain of drifting lighthouses to find her missing crew.</p>
+    <span class="label">SUBTITLED</span><button class="server-choice">Sample SUB server</button>
+    <span class="label">DUBBED AUDIO</span><button class="server-choice">Sample DUB server</button>
+  </section>
+  <section class="selection" id="library" hidden>
+    <h2>Anime library</h2>
+    <button id="open">Beyond the Lantern Sea</button>
+  </section>
+  <section class="player" id="player" hidden>
+    <div class="art" aria-hidden="true">Simulated playback</div>
+    <div class="dock" id="dock">
+      <div class="top"><strong id="title">Beyond the Lantern Sea</strong><div class="row">
+        <button id="speed">Speed 1×</button><button id="subtitles">Subtitles</button>
+      </div></div>
+      <div class="center"><button id="episodes">Episodes</button>
+        <button id="play" aria-label="Pause">Ⅱ</button><button id="server">Server</button></div>
+      <div class="bottom">
+        <div class="timeline"><span id="time">0:00</span><input id="seek" type="range" min="0" max="1440" step="10" value="0" aria-label="Seek"><span>24:00</span></div>
+        <div><button id="rewind" aria-label="Rewind 10 seconds">−10</button> <button id="forward" aria-label="Forward 10 seconds">+10</button></div>
+      </div>
+    </div>
+  </section>
+</main>
+<dialog id="modal" aria-labelledby="modal-title">
+  <h2 id="modal-title"></h2><div id="body"></div><div class="actions" id="actions"></div>
+</dialog>
+<script>
+  const element = id => document.getElementById(id);
+  const [selection, player, library, dock, modal, seek] =
+    ['selection', 'player', 'library', 'dock', 'modal', 'seek'].map(element);
+  const total = 525;
+  const rangeSize = 25;
+  let episode = 1;
+  let paused = true;
+  let seconds = 0;
+  let timer;
+  let restoreFocus;
+
+  function display(screen, focusId) {
+    for (const view of [selection, player, library]) view.hidden = view !== screen;
+    element(focusId).focus();
+  }
+  function button(label, action) {
+    const control = document.createElement('button');
+    control.textContent = label;
+    control.onclick = action;
+    return control;
+  }
+  function beginDialog(title) {
+    clearTimeout(timer);
+    if (!modal.open) restoreFocus = document.activeElement;
+    element('modal-title').textContent = title;
+    element('body').replaceChildren();
+    element('actions').replaceChildren(button('Cancel', () => modal.close()));
+    if (!modal.open) modal.showModal();
+  }
+  function listDialog(title, choices, selected) {
+    beginDialog(title);
+    const list = document.createElement('div');
+    list.className = 'items';
+    for (const [label, action] of choices) list.append(button(label, action));
+    element('body').append(list);
+    if (selected >= 0) list.children[selected].setAttribute('aria-current', 'true');
+    list.children[Math.max(selected, 0)]?.focus();
+  }
+  function chooseEpisode() {
+    const choices = [['Enter episode number', jump]];
+    for (let first = 1; first <= total; first += rangeSize) {
+      const end = Math.min(first + rangeSize - 1, total);
+      choices.push([`Episodes ${first}–${end}`, () => showRange(first, end)]);
+    }
+    listDialog('Choose episode', choices, -1);
+  }
+  function showRange(first, end) {
+    const choices = [];
+    for (let number = first; number <= end; number++) {
+      choices.push([`Episode ${number}`, () => select(number)]);
+    }
+    listDialog('Choose episode', choices, episode >= first && episode <= end ? episode - first : -1);
+    element('actions').prepend(button('Ranges', chooseEpisode));
+  }
+  function jump() {
+    beginDialog('Jump to episode');
+    const form = document.createElement('form');
+    const field = document.createElement('input');
+    field.type = 'number';
+    field.min = 1;
+    field.max = total;
+    field.required = true;
+    field.placeholder = 'Episode number';
+    field.setAttribute('aria-label', 'Episode number');
+    form.append(field);
+    form.onsubmit = event => { event.preventDefault(); select(field.valueAsNumber); };
+    element('body').append(form);
+    element('actions').prepend(button('Ranges', chooseEpisode), button('Select', () => form.requestSubmit()));
+    field.focus();
+  }
+  function select(number) {
+    episode = number;
+    element('choose').textContent = `Episode ${episode}`;
+    element('hint').textContent = 'Choose a server below to start.';
+    modal.close();
+    display(selection, 'choose');
+  }
+  function showDetails() {
+    beginDialog('Beyond the Lantern Sea');
+    const content = document.createElement('div');
+    content.className = 'metadata';
+    content.tabIndex = 0;
+    content.innerHTML = '<p>A trainee navigator follows a chain of drifting lighthouses to find her missing crew. At every port, she trades a map for a story and slowly learns why the lights have started to go out.</p><dl><dt>Type</dt><dd>TV</dd><dt>Aired</dt><dd>Apr 5, 2014 to Sep 21, 2024</dd><dt>Status</dt><dd>Finished airing</dd><dt>Genres</dt><dd>Adventure, Fantasy</dd><dt>Duration</dt><dd>24 min</dd><dt>Episodes</dt><dd>525</dd></dl>';
+    element('body').append(content);
+    element('actions').replaceChildren(button('Close', () => modal.close()));
+    content.focus();
+  }
+  function scheduleHide() {
+    clearTimeout(timer);
+    if (!player.hidden && !paused && !modal.open) timer = setTimeout(() => { dock.hidden = true; }, 5000);
+  }
+  function setPaused(value) {
+    paused = value;
+    element('play').textContent = paused ? '▶' : 'Ⅱ';
+    element('play').setAttribute('aria-label', paused ? 'Play' : 'Pause');
+    dock.hidden = false;
+    scheduleHide();
+  }
+  function setTime(value) {
+    seconds = Math.max(0, Math.min(1440, value));
+    seek.value = seconds;
+    element('time').textContent = Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
+  }
+  element('choose').onclick = element('episodes').onclick = chooseEpisode;
+  element('details').onclick = showDetails;
+  element('browse').onclick = () => display(library, 'open');
+  element('open').onclick = () => display(selection, 'choose');
+  element('server').onclick = () => { setPaused(true); display(selection, 'choose'); };
+  element('play').onclick = () => setPaused(!paused);
+  element('rewind').onclick = () => setTime(seconds - 10);
+  element('forward').onclick = () => setTime(seconds + 10);
+  element('speed').onclick = () => listDialog('Playback speed',
+    ['0.5×', '0.75×', '1×', '1.25×', '1.5×', '1.75×', '2×'].map(value =>
+      [value, () => { element('speed').textContent = 'Speed ' + value; modal.close(); }]), -1);
+  element('subtitles').onclick = () => listDialog('Subtitles',
+    ['Off', 'English'].map(value => [value, () => modal.close()]), -1);
+  seek.oninput = () => setTime(Number(seek.value));
+  for (const control of document.querySelectorAll('.server-choice')) {
+    control.onclick = () => {
+      element('title').textContent = `Beyond the Lantern Sea · Episode ${episode}`;
+      setTime(0);
+      dock.hidden = false;
+      display(player, 'play');
+      setPaused(false);
+    };
+  }
+  modal.addEventListener('close', () => {
+    if (!modal.open && restoreFocus?.getClientRects().length) restoreFocus.focus();
+    scheduleHide();
+  });
+  setInterval(() => { if (!player.hidden && !paused) setTime(seconds + 1); }, 1000);
+
+  document.addEventListener('keydown', event => {
+    const directions = { ArrowUp: [0, -1], ArrowDown: [0, 1], ArrowLeft: [-1, 0], ArrowRight: [1, 0] };
+    if (event.key === 'Escape' && !modal.open) {
+      if (!player.hidden) display(selection, 'choose');
+      else if (!selection.hidden) display(library, 'open');
+      return;
+    }
+    if (!player.hidden && dock.hidden && !modal.open && (directions[event.key] || event.key === 'Enter')) {
+      event.preventDefault();
+      dock.hidden = false;
+      element('play').focus();
+      scheduleHide();
+      return;
+    }
+    if (!player.hidden) scheduleHide();
+    const direction = directions[event.key];
+    const current = document.activeElement;
+    if (!direction || (current.tagName === 'INPUT' && (current !== seek || direction[0]))) return;
+    if (current.classList.contains('metadata') && direction[1]) return;
+    function center(node) {
+      const bounds = node.getBoundingClientRect();
+      return [bounds.left + bounds.width / 2, bounds.top + bounds.height / 2];
+    }
+    const [x, y] = center(current);
+    const surface = modal.open ? modal : document.querySelector('main section:not([hidden])');
+    const candidates = [...surface.querySelectorAll('button, input, [tabindex="0"]')]
+      .filter(node => node !== current && node.getClientRects().length)
+      .map(node => {
+        const [nx, ny] = center(node);
+        const forward = (nx - x) * direction[0] + (ny - y) * direction[1];
+        const cross = Math.abs((nx - x) * direction[1] + (ny - y) * direction[0]);
+        return { node, forward, score: forward + 5 * cross };
+      }).filter(item => item.forward > 5).sort((a, b) => a.score - b.score);
+    if (candidates.length) {
+      event.preventDefault();
+      candidates[0].node.focus();
+    }
+  });
+</script>

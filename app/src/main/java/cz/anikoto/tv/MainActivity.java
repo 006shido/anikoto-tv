@@ -24,6 +24,8 @@ public class MainActivity extends Activity {
     private final ExecutorService catalogNetwork=Executors.newFixedThreadPool(2);
     private Future<?> catalogRequest;
     private TvCatalog.Page currentPage;
+    private android.util.AtomicFile savedHome;
+    private String displayedCatalogUrl="";
     private String browseTitle="Anime library";
     private boolean scheduleScreen=false;
     private long currentScheduleDay=0;
@@ -90,6 +92,7 @@ public class MainActivity extends Activity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         getWindow().getDecorView().setSystemUiVisibility(5894);
         root=new FrameLayout(this);root.setBackgroundColor(BG);setContentView(root);
+        savedHome=new android.util.AtomicFile(new java.io.File(getCacheDir(),"anikoto-home.html"));
         createHome();createPlayer();handler.post(inspect);loadCatalog(catalogUrl);
     }
     private int dp(float n){return Math.round(n*getResources().getDisplayMetrics().density);}
@@ -131,14 +134,87 @@ public class MainActivity extends Activity {
         rows=new LinearLayout(this);rows.setOrientation(1);scroll.addView(rows);
     }
     private void loadCatalog(String url){
-        scheduleScreen=false;++scheduleGeneration;catalogUrl=url;homeLoading=true;int generation=++loadGeneration;message.setVisibility(View.VISIBLE);message.setText("Loading anime…");rows.removeAllViews();lastCard=null;
+        boolean isHome=TvCatalog.HOME.equals(url);
+        boolean keepRows=!scheduleScreen&&url.equals(displayedCatalogUrl);
+        scheduleScreen=false;++scheduleGeneration;catalogUrl=url;homeLoading=true;
+        int generation=++loadGeneration;
+        if(!keepRows){rows.removeAllViews();lastCard=null;displayedCatalogUrl="";}
+        setCatalogMessage(keepRows?"Refreshing anime…":"Loading anime…");
         if(catalogRequest!=null)catalogRequest.cancel(true);
         catalogRequest=catalogNetwork.submit(()->{
+            if(isHome&&!keepRows){
+                TvCatalog.Page saved=readSavedHome();
+                if(saved!=null)runOnUiThread(()->{
+                    if(!catalogRequestIsCurrent(generation))return;
+                    showCatalog(saved,url);
+                    setCatalogMessage("Showing saved anime. Checking for updates…");
+                });
+            }
             try{
-                TvCatalog.Page page=TvCatalog.fetch(url);
-                runOnUiThread(()->{if(generation!=loadGeneration||isFinishing())return;homeLoading=false;currentPage=page;renderPage(page);});
-            }catch(Exception e){runOnUiThread(()->{if(generation!=loadGeneration)return;homeLoading=false;message.setText("Couldn't load anime. Check the network and choose Refresh.");});}
+                Document document=TvCatalog.document(url);
+                TvCatalog.Page page=TvCatalog.parsePage(document,url);
+                if(isHome){
+                    if(!page.hasTitles())throw new java.io.IOException("Home page contained no anime.");
+                    writeSavedHome(document);
+                }
+                runOnUiThread(()->{
+                    if(!catalogRequestIsCurrent(generation))return;
+                    homeLoading=false;
+                    showCatalog(page,url);
+                });
+            }catch(InterruptedException ignored){
+                Thread.currentThread().interrupt();
+            }catch(Exception failure){
+                runOnUiThread(()->{
+                    if(!catalogRequestIsCurrent(generation))return;
+                    homeLoading=false;
+                    String details="Couldn't reach Anikoto. Choose Refresh to try again.";
+                    if(failure instanceof org.jsoup.HttpStatusException){
+                        details="Anikoto returned HTTP "+((org.jsoup.HttpStatusException)failure).getStatusCode()+". Choose Refresh to try again.";
+                    }else if(failure instanceof javax.net.ssl.SSLHandshakeException){
+                        details="Couldn't establish a secure connection to Anikoto. Choose Refresh to try again.";
+                    }
+                    if(url.equals(displayedCatalogUrl))details="Showing previous results. "+details;
+                    setCatalogMessage(details);
+                });
+            }
         });
+    }
+    private boolean catalogRequestIsCurrent(int generation){
+        return generation==loadGeneration&&!isFinishing()&&!isDestroyed();
+    }
+    private void showCatalog(TvCatalog.Page page,String url){
+        currentPage=page;
+        displayedCatalogUrl=url;
+        renderPage(page);
+    }
+    private void setCatalogMessage(String text){
+        message.setText(text);
+        message.setVisibility(View.VISIBLE);
+    }
+    private TvCatalog.Page readSavedHome(){
+        synchronized(savedHome){
+            if(savedHome.getBaseFile().length()>TvCatalog.MAX_PAGE_BYTES)return null;
+            try(java.io.FileInputStream input=savedHome.openRead()){
+                TvCatalog.Page page=TvCatalog.parsePage(Jsoup.parse(input,"UTF-8",TvCatalog.HOME),TvCatalog.HOME);
+                return page.hasTitles()?page:null;
+            }catch(java.io.IOException ignored){return null;}
+        }
+    }
+    private void writeSavedHome(Document document){
+        byte[] bytes=document.outerHtml().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        if(bytes.length>TvCatalog.MAX_PAGE_BYTES)return;
+        synchronized(savedHome){
+            if(Thread.currentThread().isInterrupted())return;
+            java.io.FileOutputStream output=null;
+            try{
+                output=savedHome.startWrite();
+                output.write(bytes);
+                savedHome.finishWrite(output);
+            }catch(java.io.IOException ignored){
+                savedHome.failWrite(output);
+            }
+        }
     }
     private void renderPage(TvCatalog.Page page){
         rows.removeAllViews();lastCard=null;
@@ -234,7 +310,7 @@ public class MainActivity extends Activity {
     }
     private List<Anime> ranked(List<Anime> source){ArrayList<Anime> result=new ArrayList<>();for(int i=0;i<source.size();i++){Anime a=source.get(i),copy=new Anime(a.title,a.url,a.image);copy.detail="#"+(i+1)+"  •  "+a.detail;result.add(copy);}return result;}
     private void openSchedule(long day){
-        leaveSearch();scheduleScreen=true;++loadGeneration;++scheduleGeneration;if(catalogRequest!=null)catalogRequest.cancel(true);homeLoading=false;rows.removeAllViews();lastCard=null;message.setVisibility(View.GONE);
+        leaveSearch();scheduleScreen=true;++loadGeneration;++scheduleGeneration;if(catalogRequest!=null)catalogRequest.cancel(true);homeLoading=false;rows.removeAllViews();lastCard=null;displayedCatalogUrl="";message.setVisibility(View.GONE);
         Calendar date=Calendar.getInstance();if(day>0)date.setTimeInMillis(day*1000);date.set(Calendar.HOUR_OF_DAY,0);date.set(Calendar.MINUTE,0);date.set(Calendar.SECOND,0);date.set(Calendar.MILLISECOND,0);long selected=date.getTimeInMillis()/1000;
         currentScheduleDay=selected;
         TextView title=text("Estimated Schedule  •  "+TimeZone.getDefault().getID(),24,WHITE);title.setTypeface(null,1);title.setPadding(0,dp(16),0,dp(18));rows.addView(title);

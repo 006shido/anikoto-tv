@@ -1,14 +1,28 @@
 package cz.anikoto.tv;
 
 import android.net.Uri;
+import org.jsoup.Connection;
+import org.jsoup.HttpStatusException;
 import org.jsoup.Jsoup;
 import org.jsoup.nodes.*;
 import org.json.JSONObject;
+import java.io.EOFException;
+import java.io.IOException;
+import java.net.SocketException;
+import java.net.SocketTimeoutException;
+import java.net.UnknownHostException;
+import java.security.cert.CertificateException;
 import java.util.*;
+import java.util.concurrent.Callable;
+import java.util.concurrent.TimeUnit;
+import javax.net.ssl.SSLPeerUnverifiedException;
 
 /** Reads public catalog pages; all interaction and playback stay in the TV activity. */
 final class TvCatalog {
     static final String BASE="https://anikoto.cz";
+    static final String HOME=BASE+"/home";
+    static final int MAX_PAGE_BYTES=2*1024*1024;
+    private static final int REQUEST_TIMEOUT_MS=7000;
     static class Anime {
         final String title,url,image;
         String detail="",description="";
@@ -20,27 +34,73 @@ final class TvCatalog {
         LinkedHashMap<String,ArrayList<Anime>> rows=new LinkedHashMap<>();
         LinkedHashMap<String,String> genres=new LinkedHashMap<>(),types=new LinkedHashMap<>();
         String next="",previous="";
+        boolean hasTitles(){
+            if(!titles.isEmpty()||!spotlight.isEmpty())return true;
+            for(List<Anime> row:rows.values())if(!row.isEmpty())return true;
+            return false;
+        }
     }
-    private static org.jsoup.Connection.Response request(String url,boolean json)throws Exception{
+    private interface ResponseReader<T> {
+        T read(Connection.Response response)throws IOException;
+    }
+    private static <T> T request(String url,boolean json,ResponseReader<T> reader)throws Exception{
+        long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(20);
+        return retryGet(()->reader.read(requestOnce(url,json,deadline)),deadline);
+    }
+    static <T> T retryGet(Callable<T> request,long deadline)throws Exception{
+        int[] delays={350,900};
+        for(int attempt=0;;attempt++){
+            if(Thread.currentThread().isInterrupted())throw new InterruptedException();
+            try{
+                return request.call();
+            }catch(IOException failure){
+                if(attempt>=delays.length||!isTransient(failure)
+                        ||deadline-System.nanoTime()<=TimeUnit.MILLISECONDS.toNanos(delays[attempt]+500)){
+                    throw failure;
+                }
+                Thread.sleep(delays[attempt]);
+            }
+        }
+    }
+    private static boolean isTransient(IOException error){
+        if(error instanceof HttpStatusException){
+            int status=((HttpStatusException)error).getStatusCode();
+            return status==502||status==503||status==504;
+        }
+        boolean transientFailure=false;
+        for(Throwable cause=error;cause!=null;cause=cause.getCause()){
+            if(cause instanceof CertificateException||cause instanceof SSLPeerUnverifiedException)return false;
+            if(cause instanceof SocketException||cause instanceof SocketTimeoutException
+                    ||cause instanceof UnknownHostException||cause instanceof EOFException)transientFailure=true;
+        }
+        return transientFailure;
+    }
+    private static Connection.Response requestOnce(String url,boolean json,long deadline)throws Exception{
         for(int redirects=0;redirects<=4;redirects++){
             if(!SecurityPolicy.catalog(url))throw new SecurityException("Catalog origin is not allowed");
-            org.jsoup.Connection connection=Jsoup.connect(url).userAgent("Mozilla/5.0").timeout(25000).maxBodySize(2*1024*1024).followRedirects(false).ignoreHttpErrors(true);
-            if(json)connection.header("X-Requested-With","XMLHttpRequest").referrer(BASE+"/home").ignoreContentType(true);
-            org.jsoup.Connection.Response response=connection.execute();int status=response.statusCode();
+            if(Thread.currentThread().isInterrupted())throw new InterruptedException();
+            long left=TimeUnit.NANOSECONDS.toMillis(deadline-System.nanoTime());
+            if(left<=0)throw new SocketTimeoutException("Catalog request timed out");
+            int timeout=(int)Math.min(REQUEST_TIMEOUT_MS,left);
+            Connection connection=Jsoup.connect(url).userAgent("Mozilla/5.0").timeout(timeout)
+                    .maxBodySize(MAX_PAGE_BYTES).followRedirects(false).ignoreHttpErrors(true);
+            if(json)connection.header("X-Requested-With","XMLHttpRequest").referrer(HOME).ignoreContentType(true);
+            Connection.Response response=connection.execute();int status=response.statusCode();
             if(status==301||status==302||status==303||status==307||status==308){String location=response.header("Location");if(location==null)throw new IllegalStateException("Invalid redirect");url=new java.net.URI(url).resolve(location).toString();continue;}
-            if(status!=200)throw new IllegalStateException("Catalog unavailable");return response;
+            if(status!=200)throw new HttpStatusException("Catalog unavailable",status,url);
+            return response;
         }
         throw new IllegalStateException("Too many redirects");
     }
-    static Document document(String url)throws Exception{return request(url,false).parse();}
+    static Document document(String url)throws Exception{return request(url,false,Connection.Response::parse);}
     static Document ajax(String path)throws Exception{
         if(path==null||!path.startsWith("/ajax/"))throw new SecurityException("Invalid AJAX path");
-        String raw=request(BASE+path,true).body();
+        String raw=request(BASE+path,true,Connection.Response::body);
         JSONObject data=new JSONObject(raw);if(data.optInt("status")!=200)throw new IllegalStateException("Catalog unavailable");
         return Jsoup.parse(data.getString("result"),BASE);
     }
-    static Page fetch(String url)throws Exception {
-        Document doc=document(url);Page page=new Page();page.home="/home".equals(Uri.parse(url).getPath());
+    static Page parsePage(Document doc,String url) {
+        Page page=new Page();page.home="/home".equals(Uri.parse(url).getPath());
         for(Element link:doc.select("#menu a[href^=/genre/]"))if(SecurityPolicy.catalog(link.absUrl("href")))page.genres.put(link.text(),link.absUrl("href"));
         for(Element link:doc.select("#menu a[href^=/type/]"))if(SecurityPolicy.catalog(link.absUrl("href")))page.types.put(link.text(),link.absUrl("href"));
         if(page.home){

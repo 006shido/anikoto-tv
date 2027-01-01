@@ -8,6 +8,7 @@ Unofficial Android TV app for anikoto.cz. Native poster rows, D-pad focus, title
 - Separate Latest Episodes, Top Anime, Upcoming Anime, New Releases, Newly Added, and Just Completed rows, including SUB/DUB counts and format metadata.
 - Latest Episodes filters: All, Sub, Dub, Trending, and Random. Top Anime filters: Day, Week, and Month.
 - Browse contains Genres, Types, Updated, Added, Popular, Upcoming, Ongoing, and Completed. Category lists support previous/next pages. Popular remains inside Browse, not in the home top bar.
+- Home keeps the last successful catalog on the device. Temporary connection failures are retried automatically, and a failed refresh keeps the current results on screen.
 - Schedule shows a seven-day selector, previous/next week, local timezone, airing times, and episode links. Today's schedule also appears at the bottom of Home. Schedule times are estimates supplied by the site.
 
 ## Install
